@@ -39,9 +39,10 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
 
 ### Security
 
-- On a Mac, the Nix build is signed with the hardened runtime, so macOS no
-  longer loads a library named in `DYLD_INSERT_LIBRARIES` into credlock's
-  processes, and lets no debugger attach to them. It is one layer, not a
+- On a Mac, the Nix build is signed with the hardened runtime, so a Mac with
+  System Integrity Protection on no longer loads a library named in
+  `DYLD_INSERT_LIBRARIES` into credlock's processes, and lets no debugger
+  attach to them. It is one layer, not a
   barrier: a program running as you can still stand in for credlock without
   any code inside it, by running its resolver or answering on the helper's
   socket, as the README's Limits now say. Homebrew and `go install` builds

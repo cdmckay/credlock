@@ -55,6 +55,8 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
       - run: nix build .#default -L
       - run: ./result/bin/credlock --version
+      # GitHub's macOS runners don't enforce the hardened runtime, so here the
+      # script checks the signature and says why it can't test injection.
       - name: Signed with the hardened runtime, and refuses an injected library
         run: scripts/check-hardened.sh result/bin/credlock
 

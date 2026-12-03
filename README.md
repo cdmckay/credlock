@@ -241,9 +241,11 @@ How it's kept safe:
 - Other programs running as you can't read a running helper's memory: on a
   Mac, macOS doesn't let them without root or a debugger you allow, and on
   Linux, credlock's processes make themselves undumpable. On a Mac, the Nix
-  build is also signed with the hardened runtime, so macOS loads no library
-  named in `DYLD_INSERT_LIBRARIES` into its processes and lets no debugger
-  attach to them. Other builds, and Linux's, can be started with another
+  build is also signed with the hardened runtime, so a Mac with System
+  Integrity Protection on, as Macs ship, loads no library named in
+  `DYLD_INSERT_LIBRARIES` into its processes (tested) and lets no debugger
+  attach to them. Not every Mac enforces that: GitHub's macOS runners load
+  the library anyway. Other builds, and Linux's, can be started with another
   program's code inside. None of this keeps such programs away from your
   secrets: they can stand in for credlock instead ([Limits](#limits)).
 
@@ -279,10 +281,11 @@ mode 0700 and refuses to use if anyone else owns it.
 - On a Mac, builds without the hardened runtime, Homebrew's and
   `go install`'s for now, load whatever library `DYLD_INSERT_LIBRARIES`
   names (tested), so a program running as you can also run its own code
-  inside credlock's processes. The Nix build refuses the library
-  (`scripts/check-hardened.sh` checks it), but that program could still run
-  a copy of it signed without the hardened runtime, so this only keeps code
-  out of the binary you installed.
+  inside credlock's processes. The Nix build refuses the library where macOS
+  enforces the hardened runtime (above), and `scripts/check-hardened.sh`
+  checks it, or only its signature where macOS doesn't. But that program
+  could still run a copy of it signed without the hardened runtime, so this
+  only keeps code out of the binary you installed.
 - The hardened build leaves library validation off, because the resolver
   loads 1Password's own library, which AgileBits signs, and the Nix build
   links `libresolv` from the Nix store. So credlock doesn't check those
