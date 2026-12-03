@@ -39,6 +39,13 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
 
 ### Security
 
+- On a Mac, the Nix build is signed with the hardened runtime, so macOS no
+  longer loads a library named in `DYLD_INSERT_LIBRARIES` into credlock, and
+  lets no debugger attach to it. Before, any program running as you could
+  stop the helper and start one with its own code inside, which would see
+  every secret approved after that and could fetch others with no credlock
+  window. Homebrew and `go install` builds aren't signed this way yet: the
+  README's Limits say how to sign one yourself.
 - On Linux, credlock's processes make themselves undumpable, so other
   processes running as you can't read the secrets the helper and its
   resolvers hold, through ptrace or `/proc`, and none are written to a core

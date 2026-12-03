@@ -22,9 +22,12 @@ const Hub = true
 // credlock asks the hubs in its config instead.
 func HasHelper() bool { return true }
 
-// Protect does nothing on macOS, which already keeps a process's memory from
-// others running as the same user: reading it takes root, or a debugger the
-// system allows.
+// Protect does nothing on macOS, which already keeps a running process's
+// memory from others running as the same user: reading it takes root, or a
+// debugger the system allows. That doesn't stop them putting code inside
+// credlock as it starts, through DYLD_INSERT_LIBRARIES. Only the hardened
+// runtime does, and it is a property of the signature, set where the binary
+// is built (flake.nix), not something a process can turn on for itself.
 func Protect() error { return nil }
 
 // SocketPath is the helper's socket, inside ~/Library/Caches/credlock, which

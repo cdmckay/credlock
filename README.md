@@ -41,6 +41,9 @@ transcript. Only the command you approve receives them.
      `go install github.com/cdmckay/credlock/cmd/credlock@latest`. On Linux,
      add `-tags gtk` for the approval window, with GTK 4 and libadwaita's
      development files installed.
+
+   On a Mac, only the Nix build is signed with the hardened runtime for now,
+   which keeps other programs' code out of credlock ([Limits](#limits)).
 3. Tell credlock which account the secrets are in, with `--account` or
    `CREDLOCK_ACCOUNT`. It takes the account ID (the `account_uuid` column of
    `op account list`), the sign-in address or its first part (`my`), your
@@ -235,6 +238,11 @@ How it's kept safe:
 - The helper keeps values in memory only, drops each an hour after its last use
   or a day after its approval, sooner if a run asked for less with `--ttl` or
   it was forgotten, and exits after an idle hour, unless hub mode is on.
+- Other programs running as you can't read that memory. On a Mac, macOS
+  doesn't let them without root or a debugger you allow, and the Nix build is
+  signed with the hardened runtime, so macOS loads no library named in
+  `DYLD_INSERT_LIBRARIES` into credlock's processes and lets no debugger
+  attach to them. On Linux, credlock's processes make themselves undumpable.
 
 The socket lives in `~/Library/Caches/credlock` on a Mac, and in
 `$XDG_RUNTIME_DIR/credlock` on Linux, a directory credlock keeps at
@@ -256,6 +264,28 @@ mode 0700 and refuses to use if anyone else owns it.
 - The window records your consent. It is not a barrier against malware already
   running as you, which could read the environment of the command you
   approved.
+- **Known attack vector on a Mac, in builds without the hardened runtime:
+  Homebrew's and `go install`'s, for now.** macOS loads whatever library
+  `DYLD_INSERT_LIBRARIES` names into them (tested), so a program running as
+  you can stop the helper, as `credlock stop` lets any of them, and start one
+  with its own code inside. That code sees every secret you approve from then
+  on, and can fetch others through the resolver with no credlock window, with
+  only 1Password's own prompt, which names credlock, in its way. The Nix
+  build refuses the library (`scripts/check-hardened.sh` checks it). To sign
+  another build the same way, from a checkout: `codesign --force --sign -
+  --options runtime --entitlements cmd/credlock/credlock.entitlements
+  "$(command -v credlock)"`.
+- The hardened build leaves library validation off, because the resolver
+  loads 1Password's own library, which AgileBits signs, and the Nix build
+  links `libresolv` from the Nix store. So credlock doesn't check those
+  libraries' signatures, as before: whoever can replace them can run code in
+  it. The 1Password SDK takes the app's library from
+  `/Applications/1Password.app`, or from `~/Applications/1Password.app` if
+  it isn't there.
+- Dropping a secret, because it expired or was forgotten or cleared, stops the
+  helper serving it but doesn't erase it. Go can't wipe a string, so copies
+  stay in memory the helper has freed until that memory is reused. Only
+  something that can read the helper's memory could find them.
 - The command you approve can do anything with the secrets it receives, as with
   `op run`.
 - Allowing a reference whose field doesn't exist tells the requester the names
@@ -304,7 +334,9 @@ mode 0700 and refuses to use if anyone else owns it.
   can change (`systemctl --user set-environment`), then restart the helper,
   and click Allow in a compositor it runs itself. Where no panel shows tray
   icons, uses aren't shown as they happen. Without systemd, the helper
-  starts with the caller's environment, its display included.
+  starts with the caller's environment, its display included. Either way,
+  the same program can set `LD_PRELOAD` and run its own code inside the
+  helper: Linux has nothing like the Mac's hardened runtime to refuse it.
 - **On Linux, any program running as you can press the tray menu's items**
   over D-Bus, as the session bus lets it. They only ever take access away:
   forget a secret, forget all, stop the helper, dismiss alerts.
