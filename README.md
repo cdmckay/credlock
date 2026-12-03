@@ -41,6 +41,12 @@ transcript. Only the command you approve receives them.
      `go install github.com/cdmckay/credlock/cmd/credlock@latest`. On Linux,
      add `-tags gtk` for the approval window, with GTK 4 and libadwaita's
      development files installed.
+
+   On a Mac, the Nix and Homebrew builds are signed with the hardened
+   runtime, and a `go install` build isn't ([Limits](#limits)). A Homebrew
+   install from before the formula signed it isn't either:
+   `codesign -dv "$(command -v credlock)"` shows `runtime` among its flags
+   once it is, and `brew reinstall credlock` signs it.
 3. Tell credlock which account the secrets are in, with `--account` or
    `CREDLOCK_ACCOUNT`. It takes the account ID (the `account_uuid` column of
    `op account list`), the sign-in address or its first part (`my`), your
@@ -235,6 +241,16 @@ How it's kept safe:
 - The helper keeps values in memory only, drops each an hour after its last use
   or a day after its approval, sooner if a run asked for less with `--ttl` or
   it was forgotten, and exits after an idle hour, unless hub mode is on.
+- Other programs running as you can't read a running helper's memory: on a
+  Mac, macOS doesn't let them without root or a debugger you allow, and on
+  Linux, credlock's processes make themselves undumpable. On a Mac, the Nix
+  and Homebrew builds are also signed with the hardened runtime, so a Mac
+  with System Integrity Protection on, as Macs ship, loads no library named
+  in `DYLD_INSERT_LIBRARIES` into their processes (tested) and lets no
+  debugger attach to them. A Mac with it off doesn't enforce that: GitHub's
+  macOS runners, which run that way, load the library anyway. Other builds,
+  and Linux's, can be started with another program's code inside. None of this keeps such programs away from your
+  secrets: they can stand in for credlock instead ([Limits](#limits)).
 
 The socket lives in `~/Library/Caches/credlock` on a Mac, and in
 `$XDG_RUNTIME_DIR/credlock` on Linux, a directory credlock keeps at
@@ -256,6 +272,35 @@ mode 0700 and refuses to use if anyone else owns it.
 - The window records your consent. It is not a barrier against malware already
   running as you, which could read the environment of the command you
   approved.
+- **Known attack vector: a program running as you can stand in for
+  credlock.** It can run credlock's resolver itself (`credlock __resolver
+  ACCOUNT`, which answers any reference it is sent) and fetch any secret it
+  can name with no credlock window, with only 1Password's own prompt, which
+  names credlock, in its way. Or it can stop the helper, as `credlock stop`
+  lets any program running as you, and listen on the helper's socket in its
+  place: the client doesn't check what answers there, so that program would
+  see every secret you approve from then on. Neither needs code inside
+  credlock's processes, so the hardened runtime doesn't stop them.
+- On a Mac, a build without the hardened runtime, such as `go install`'s or
+  a Homebrew install from before the formula signed it, loads whatever
+  library `DYLD_INSERT_LIBRARIES` names (tested), so a program running as you
+  can also run its own code inside credlock's processes. The Nix and
+  Homebrew builds refuse the library where macOS enforces the hardened
+  runtime (above), and `scripts/check-hardened.sh` checks it, or only the
+  signature where macOS doesn't. But that program could still run a copy of
+  credlock signed without the hardened runtime, so this only keeps code out
+  of the binary you installed.
+- The hardened builds leave library validation off, because the resolver
+  loads 1Password's own library, which AgileBits signs, and the Nix build
+  links `libresolv` from the Nix store. So credlock doesn't check those
+  libraries' signatures, as before: whoever can replace them can run code in
+  it. The 1Password SDK takes the app's library from
+  `/Applications/1Password.app`, or from `~/Applications/1Password.app` if
+  it isn't there.
+- Dropping a secret, because it expired or was forgotten or cleared, stops the
+  helper serving it but doesn't erase it. Go can't wipe a string, so copies
+  stay in memory the helper has freed until that memory is reused. Only
+  something that can read the helper's memory could find them.
 - The command you approve can do anything with the secrets it receives, as with
   `op run`.
 - Allowing a reference whose field doesn't exist tells the requester the names
@@ -304,7 +349,9 @@ mode 0700 and refuses to use if anyone else owns it.
   can change (`systemctl --user set-environment`), then restart the helper,
   and click Allow in a compositor it runs itself. Where no panel shows tray
   icons, uses aren't shown as they happen. Without systemd, the helper
-  starts with the caller's environment, its display included.
+  starts with the caller's environment, its display included. Either way,
+  the same program can set `LD_PRELOAD` and run its own code inside the
+  helper: Linux has nothing like the Mac's hardened runtime to refuse it.
 - **On Linux, any program running as you can press the tray menu's items**
   over D-Bus, as the session bus lets it. They only ever take access away:
   forget a secret, forget all, stop the helper, dismiss alerts.

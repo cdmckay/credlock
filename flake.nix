@@ -19,6 +19,7 @@
           release = pkgs.lib.removeSuffix "\n" (builtins.readFile ./VERSION);
           version = "${release}+${self.shortRev or self.dirtyShortRev or "unknown"}";
           linux = pkgs.stdenv.hostPlatform.isLinux;
+          darwin = pkgs.stdenv.hostPlatform.isDarwin;
           credlock = { window }: pkgs.buildGoModule {
             pname = "credlock";
             inherit version;
@@ -30,9 +31,26 @@
             # On Linux the approval window is GTK 4 and libadwaita, behind the
             # gtk build tag. Without it credlock only asks a hub.
             tags = pkgs.lib.optional (linux && window) "gtk";
-            nativeBuildInputs = pkgs.lib.optional (linux && window) pkgs.pkg-config;
+            nativeBuildInputs = pkgs.lib.optional (linux && window) pkgs.pkg-config
+              ++ pkgs.lib.optional darwin pkgs.rcodesign;
             buildInputs = pkgs.lib.optionals (linux && window) [ pkgs.gtk4 pkgs.libadwaita ];
             ldflags = [ "-s" "-w" "-X main.version=${version}" ];
+            # On a Mac, sign with the hardened runtime. Without it macOS loads
+            # whatever DYLD_INSERT_LIBRARIES names into credlock, and lets a
+            # debugger attach. It keeps code out of this build's processes, not
+            # a program running as you away from secrets: that can stand in
+            # for credlock instead (README, Limits). Library validation stays
+            # off (the entitlement), because the resolver loads 1Password's
+            # library, which AgileBits signs, and this build links libresolv
+            # from the Nix store. Apple's codesign isn't in the sandbox, and
+            # sigtool can't set the runtime flag, so rcodesign signs it, ad hoc
+            # as before. Nothing re-signs the binary after this step, and
+            # scripts/check-hardened.sh, which CI runs, fails if anything does.
+            postFixup = pkgs.lib.optionalString darwin ''
+              rcodesign sign --code-signature-flags runtime \
+                --entitlements-xml-file ${./cmd/credlock/credlock.entitlements} \
+                $out/bin/credlock
+            '';
             meta = {
               description = "Hand secrets to one command at a time, after you've seen what is asked for and why";
               homepage = "https://github.com/cdmckay/credlock";
