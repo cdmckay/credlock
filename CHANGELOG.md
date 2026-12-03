@@ -39,14 +39,15 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
 
 ### Security
 
-- On a Mac, the Nix build is signed with the hardened runtime, so a Mac with
-  System Integrity Protection on no longer loads a library named in
-  `DYLD_INSERT_LIBRARIES` into credlock's processes, and lets no debugger
-  attach to them. It is one layer, not a
-  barrier: a program running as you can still stand in for credlock without
-  any code inside it, by running its resolver or answering on the helper's
-  socket, as the README's Limits now say. Homebrew and `go install` builds
-  aren't signed this way yet.
+- On a Mac, the Nix and Homebrew builds are signed with the hardened
+  runtime, so a Mac with System Integrity Protection on no longer loads a
+  library named in `DYLD_INSERT_LIBRARIES` into credlock's processes, and
+  lets no debugger attach to them. It is one layer, not a barrier: a
+  program running as you can still stand in for credlock without any code
+  inside it, by running its resolver or answering on the helper's socket,
+  as the README's Limits now say. A `go install` build isn't signed this
+  way. A Homebrew install from before the formula signed it isn't either,
+  until `brew reinstall credlock`.
 - On Linux, credlock's processes make themselves undumpable, so other
   processes running as you can't read the secrets the helper and its
   resolvers hold, through ptrace or `/proc`, and none are written to a core

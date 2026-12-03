@@ -42,8 +42,11 @@ transcript. Only the command you approve receives them.
      add `-tags gtk` for the approval window, with GTK 4 and libadwaita's
      development files installed.
 
-   On a Mac, only the Nix build is signed with the hardened runtime for now
-   ([Limits](#limits)).
+   On a Mac, the Nix and Homebrew builds are signed with the hardened
+   runtime, and a `go install` build isn't ([Limits](#limits)). A Homebrew
+   install from before the formula signed it isn't either:
+   `codesign -dv "$(command -v credlock)"` shows `runtime` among its flags
+   once it is, and `brew reinstall credlock` signs it.
 3. Tell credlock which account the secrets are in, with `--account` or
    `CREDLOCK_ACCOUNT`. It takes the account ID (the `account_uuid` column of
    `op account list`), the sign-in address or its first part (`my`), your
@@ -241,12 +244,12 @@ How it's kept safe:
 - Other programs running as you can't read a running helper's memory: on a
   Mac, macOS doesn't let them without root or a debugger you allow, and on
   Linux, credlock's processes make themselves undumpable. On a Mac, the Nix
-  build is also signed with the hardened runtime, so a Mac with System
-  Integrity Protection on, as Macs ship, loads no library named in
-  `DYLD_INSERT_LIBRARIES` into its processes (tested) and lets no debugger
-  attach to them. Not every Mac enforces that: GitHub's macOS runners load
-  the library anyway. Other builds, and Linux's, can be started with another
-  program's code inside. None of this keeps such programs away from your
+  and Homebrew builds are also signed with the hardened runtime, so a Mac
+  with System Integrity Protection on, as Macs ship, loads no library named
+  in `DYLD_INSERT_LIBRARIES` into their processes (tested) and lets no
+  debugger attach to them. A Mac with it off doesn't enforce that: GitHub's
+  macOS runners, which run that way, load the library anyway. Other builds,
+  and Linux's, can be started with another program's code inside. None of this keeps such programs away from your
   secrets: they can stand in for credlock instead ([Limits](#limits)).
 
 The socket lives in `~/Library/Caches/credlock` on a Mac, and in
@@ -278,15 +281,16 @@ mode 0700 and refuses to use if anyone else owns it.
   place: the client doesn't check what answers there, so that program would
   see every secret you approve from then on. Neither needs code inside
   credlock's processes, so the hardened runtime doesn't stop them.
-- On a Mac, builds without the hardened runtime, Homebrew's and
-  `go install`'s for now, load whatever library `DYLD_INSERT_LIBRARIES`
-  names (tested), so a program running as you can also run its own code
-  inside credlock's processes. The Nix build refuses the library where macOS
-  enforces the hardened runtime (above), and `scripts/check-hardened.sh`
-  checks it, or only its signature where macOS doesn't. But that program
-  could still run a copy of it signed without the hardened runtime, so this
-  only keeps code out of the binary you installed.
-- The hardened build leaves library validation off, because the resolver
+- On a Mac, a build without the hardened runtime, such as `go install`'s or
+  a Homebrew install from before the formula signed it, loads whatever
+  library `DYLD_INSERT_LIBRARIES` names (tested), so a program running as you
+  can also run its own code inside credlock's processes. The Nix and
+  Homebrew builds refuse the library where macOS enforces the hardened
+  runtime (above), and `scripts/check-hardened.sh` checks it, or only the
+  signature where macOS doesn't. But that program could still run a copy of
+  credlock signed without the hardened runtime, so this only keeps code out
+  of the binary you installed.
+- The hardened builds leave library validation off, because the resolver
   loads 1Password's own library, which AgileBits signs, and the Nix build
   links `libresolv` from the Nix store. So credlock doesn't check those
   libraries' signatures, as before: whoever can replace them can run code in
