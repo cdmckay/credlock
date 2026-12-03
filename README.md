@@ -238,14 +238,14 @@ How it's kept safe:
 - The helper keeps values in memory only, drops each an hour after its last use
   or a day after its approval, sooner if a run asked for less with `--ttl` or
   it was forgotten, and exits after an idle hour, unless hub mode is on.
-- Other programs running as you can't read a running helper's memory. On a
-  Mac, macOS doesn't let them without root or a debugger you allow, and the
-  Nix build is signed with the hardened runtime, so macOS also loads no
-  library named in `DYLD_INSERT_LIBRARIES` into credlock's processes and lets
-  no debugger attach to them. On Linux, credlock's processes make themselves
-  undumpable. This keeps such programs out of credlock's processes, not away
-  from your secrets: they can stand in for credlock instead
-  ([Limits](#limits)).
+- Other programs running as you can't read a running helper's memory: on a
+  Mac, macOS doesn't let them without root or a debugger you allow, and on
+  Linux, credlock's processes make themselves undumpable. On a Mac, the Nix
+  build is also signed with the hardened runtime, so macOS loads no library
+  named in `DYLD_INSERT_LIBRARIES` into its processes and lets no debugger
+  attach to them. Other builds, and Linux's, can be started with another
+  program's code inside. None of this keeps such programs away from your
+  secrets: they can stand in for credlock instead ([Limits](#limits)).
 
 The socket lives in `~/Library/Caches/credlock` on a Mac, and in
 `$XDG_RUNTIME_DIR/credlock` on Linux, a directory credlock keeps at
