@@ -36,9 +36,10 @@
             buildInputs = pkgs.lib.optionals (linux && window) [ pkgs.gtk4 pkgs.libadwaita ];
             ldflags = [ "-s" "-w" "-X main.version=${version}" ];
             # On a Mac, sign with the hardened runtime. Without it macOS loads
-            # whatever DYLD_INSERT_LIBRARIES names into credlock, so anything
-            # running as you could start the helper with its own code inside,
-            # and see every secret approved after. Library validation stays
+            # whatever DYLD_INSERT_LIBRARIES names into credlock, and lets a
+            # debugger attach. It keeps code out of credlock's processes, not
+            # a program running as you away from secrets: that can stand in
+            # for credlock instead (README, Limits). Library validation stays
             # off (the entitlement), because the resolver loads 1Password's
             # library, which AgileBits signs, and this build links libresolv
             # from the Nix store. Apple's codesign isn't in the sandbox, and

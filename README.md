@@ -42,8 +42,8 @@ transcript. Only the command you approve receives them.
      add `-tags gtk` for the approval window, with GTK 4 and libadwaita's
      development files installed.
 
-   On a Mac, only the Nix build is signed with the hardened runtime for now,
-   which keeps other programs' code out of credlock ([Limits](#limits)).
+   On a Mac, only the Nix build is signed with the hardened runtime for now
+   ([Limits](#limits)).
 3. Tell credlock which account the secrets are in, with `--account` or
    `CREDLOCK_ACCOUNT`. It takes the account ID (the `account_uuid` column of
    `op account list`), the sign-in address or its first part (`my`), your
@@ -238,11 +238,14 @@ How it's kept safe:
 - The helper keeps values in memory only, drops each an hour after its last use
   or a day after its approval, sooner if a run asked for less with `--ttl` or
   it was forgotten, and exits after an idle hour, unless hub mode is on.
-- Other programs running as you can't read that memory. On a Mac, macOS
-  doesn't let them without root or a debugger you allow, and the Nix build is
-  signed with the hardened runtime, so macOS loads no library named in
-  `DYLD_INSERT_LIBRARIES` into credlock's processes and lets no debugger
-  attach to them. On Linux, credlock's processes make themselves undumpable.
+- Other programs running as you can't read a running helper's memory. On a
+  Mac, macOS doesn't let them without root or a debugger you allow, and the
+  Nix build is signed with the hardened runtime, so macOS also loads no
+  library named in `DYLD_INSERT_LIBRARIES` into credlock's processes and lets
+  no debugger attach to them. On Linux, credlock's processes make themselves
+  undumpable. This keeps such programs out of credlock's processes, not away
+  from your secrets: they can stand in for credlock instead
+  ([Limits](#limits)).
 
 The socket lives in `~/Library/Caches/credlock` on a Mac, and in
 `$XDG_RUNTIME_DIR/credlock` on Linux, a directory credlock keeps at
@@ -264,17 +267,22 @@ mode 0700 and refuses to use if anyone else owns it.
 - The window records your consent. It is not a barrier against malware already
   running as you, which could read the environment of the command you
   approved.
-- **Known attack vector on a Mac, in builds without the hardened runtime:
-  Homebrew's and `go install`'s, for now.** macOS loads whatever library
-  `DYLD_INSERT_LIBRARIES` names into them (tested), so a program running as
-  you can stop the helper, as `credlock stop` lets any of them, and start one
-  with its own code inside. That code sees every secret you approve from then
-  on, and can fetch others through the resolver with no credlock window, with
-  only 1Password's own prompt, which names credlock, in its way. The Nix
-  build refuses the library (`scripts/check-hardened.sh` checks it). To sign
-  another build the same way, from a checkout: `codesign --force --sign -
-  --options runtime --entitlements cmd/credlock/credlock.entitlements
-  "$(command -v credlock)"`.
+- **Known attack vector: a program running as you can stand in for
+  credlock.** It can run credlock's resolver itself (`credlock __resolver
+  ACCOUNT`, which answers any reference it is sent) and fetch any secret it
+  can name with no credlock window, with only 1Password's own prompt, which
+  names credlock, in its way. Or it can stop the helper, as `credlock stop`
+  lets any program running as you, and listen on the helper's socket in its
+  place: the client doesn't check what answers there, so that program would
+  see every secret you approve from then on. Neither needs code inside
+  credlock's processes, so the hardened runtime doesn't stop them.
+- On a Mac, builds without the hardened runtime, Homebrew's and
+  `go install`'s for now, load whatever library `DYLD_INSERT_LIBRARIES`
+  names (tested), so a program running as you can also run its own code
+  inside credlock's processes. The Nix build refuses the library
+  (`scripts/check-hardened.sh` checks it), but that program could still run
+  a copy of it signed without the hardened runtime, so this only keeps code
+  out of the binary you installed.
 - The hardened build leaves library validation off, because the resolver
   loads 1Password's own library, which AgileBits signs, and the Nix build
   links `libresolv` from the Nix store. So credlock doesn't check those
