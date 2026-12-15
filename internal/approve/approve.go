@@ -33,7 +33,14 @@ type Request struct {
 	Account       string
 	// Search is set for a search of item titles, which names items and their
 	// fields but asks for no secret. Secrets is then empty.
-	Search   string
+	Search string
+	// Mirror is set for a request to keep copies for a paired machine user,
+	// named from the hub's own list of them: "me on papaya". Window is then
+	// how long a copy lasts without a refresh from 1Password.
+	Mirror string
+	// Mirrored counts the secrets in a request from another machine that
+	// come from the copy kept for it, without asking 1Password.
+	Mirrored int
 	Secrets  []proto.Secret // the ones not yet approved
 	Approved int            // how many others the request also uses, already approved
 	Window   time.Duration  // an approval lasts this long after its last use...
@@ -102,6 +109,8 @@ func human(d time.Duration) string {
 	switch {
 	case d == time.Hour:
 		return "1 hour"
+	case d > 48*time.Hour && d%(24*time.Hour) == 0:
+		return fmt.Sprintf("%d days", d/(24*time.Hour))
 	case d%time.Hour == 0:
 		return fmt.Sprintf("%d hours", d/time.Hour)
 	case d == time.Minute:

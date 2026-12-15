@@ -7,6 +7,32 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- The mirror, on a Mac in hub mode: `credlock hub mirror HOST REF...` keeps
+  a copy of secrets you choose for a paired machine, after your Allow and a
+  read from 1Password. That machine's requests for them are then answered
+  from the copy without asking 1Password, still after your Allow, so they
+  work while 1Password is locked. The copy is one encrypted file, and its
+  key is in the login keychain. It is refreshed whenever credlock reads the
+  same secret from 1Password anyway, and expires after 30 days without a
+  refresh. `credlock hub status` lists the copies, never their values,
+  `credlock hub unmirror HOST [REF...]` drops them, `credlock hub forget`
+  drops that machine's, and `credlock hub off` deletes them all. An upgrade
+  leaves the copies unreadable, and `credlock hub mirror` on its own copies
+  them again from 1Password, after your Allow for each machine. credlock
+  never asks macOS for the keychain password. See
+  [#37](https://github.com/cdmckay/credlock/issues/37).
+
+### Security
+
+- Mirrored secrets are kept on disk, encrypted, outside 1Password, where
+  1Password's lock, and losing access to the vault, don't reach them until
+  they expire. Before, values lived only in memory. Nothing is mirrored
+  unless you run `credlock hub mirror` and allow it. The mirror's file lists
+  which references are mirrored for which machines in the clear, never
+  their values.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

@@ -68,9 +68,21 @@ func snapshots(dir string) error {
 	longSearch := search
 	longSearch.Reason = long.Reason
 	longSearch.Search = strings.TrimSpace(strings.Repeat("metrics collector deploy key ", 4))[:proto.MaxSearch]
+	mirror := sample
+	mirror.Approved, mirror.Window, mirror.Cap = 0, 30*24*time.Hour, 0
+	mirror.Mirror = "alice on papaya"
+	mirror.Command = []string{"credlock", "hub", "mirror", "papaya", "op://Private/Invoice Ninja/credential", "op://Private/Invoice Ninja DB/password"}
+	mirror.Secrets = []proto.Secret{
+		{Name: "Invoice Ninja", Ref: "op://Private/Invoice Ninja/credential"},
+		{Name: "Invoice Ninja DB", Ref: "op://Private/Invoice Ninja DB/password"},
+	}
+	mirror.Reason = "the nightly invoice run, while I'm away"
+	mirrored := remote
+	mirrored.Mirrored = len(remote.Secrets) - remote.Approved
 	views := map[string]Request{"one": one, "two": sample, "many": long, "ttl": ttl, "search": search, "search-long": longSearch}
 	if hubViews {
 		views["remote"], views["pairing"] = remote, pairing
+		views["mirror"], views["remote-mirrored"] = mirror, mirrored
 	}
 	for name, r := range views {
 		for _, dark := range []bool{false, true} {

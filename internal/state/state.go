@@ -64,34 +64,51 @@ func private(path string, dir bool) error {
 }
 
 func read(name string, v any) error {
-	dir, err := Dir()
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(dir, name)
-	data, err := os.ReadFile(path)
+	data, err := ReadFile(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if err := private(path, false); err != nil {
-		return err
-	}
 	if err := json.Unmarshal(data, v); err != nil {
-		return fmt.Errorf("reading %s: %w", path, err)
+		dir, _ := Dir()
+		return fmt.Errorf("reading %s: %w", filepath.Join(dir, name), err)
 	}
 	return nil
 }
 
 // write replaces name atomically, readable only by its owner.
 func write(name string, v any) error {
-	dir, err := Dir()
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(v, "", "  ")
+	return WriteFile(name, append(data, '\n'))
+}
+
+// ReadFile reads name from the state folder, refusing a file anyone but its
+// owner could read or replace. A missing file is fs.ErrNotExist.
+func ReadFile(name string) ([]byte, error) {
+	dir, err := Dir()
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, name)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := private(path, false); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// WriteFile replaces name in the state folder atomically, readable only by
+// its owner: a crash leaves the old file or the new one, never half of one.
+func WriteFile(name string, data []byte) error {
+	dir, err := Dir()
 	if err != nil {
 		return err
 	}
@@ -100,7 +117,7 @@ func write(name string, v any) error {
 		return err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(append(data, '\n')); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return err
 	}
@@ -108,6 +125,18 @@ func write(name string, v any) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), filepath.Join(dir, name))
+}
+
+// Remove deletes name from the state folder; a missing file is no error.
+func Remove(name string) error {
+	dir, err := Dir()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // Hub is a Mac's hub mode: whether it answers other machines, on which

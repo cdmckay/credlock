@@ -488,6 +488,7 @@ func (s *Server) forgetOrigin(origin string) {
 // hubOp is `credlock hub`: turning hub mode on and off, unpairing a machine,
 // and saying where things stand.
 func (s *Server) hubOp(req proto.Request) proto.Response {
+	note := ""
 	switch req.Hub {
 	case proto.HubOn:
 		st, err := s.Tailnet()
@@ -503,6 +504,14 @@ func (s *Server) hubOp(req proto.Request) proto.Response {
 	case proto.HubOff:
 		if err := s.updateHub(func(h *state.Hub) { h.Enabled = false }); err != nil {
 			return proto.Response{Error: err.Error()}
+		}
+		// With nobody to serve, the copies go too.
+		if s.Mirror != nil {
+			s.mirrorMu.Lock()
+			if err := s.Mirror.Delete(); err != nil {
+				note = fmt.Sprintf("The mirror couldn't be deleted: %v.", err)
+			}
+			s.mirrorMu.Unlock()
 		}
 	case proto.HubForget:
 		var gone []string
@@ -522,6 +531,11 @@ func (s *Server) hubOp(req proto.Request) proto.Response {
 		for _, id := range gone {
 			s.forgetOrigin(id)
 		}
+		note = s.dropMirrors(gone)
+	case proto.HubUnmirror:
+		if err := s.mirrorRemove(req.Host, uniqueRefs(req.Secrets)); err != nil {
+			return proto.Response{Error: err.Error()}
+		}
 	case proto.HubStatus, "":
 	default:
 		return proto.Response{Error: fmt.Sprintf("unknown hub action %q", req.Hub)}
@@ -530,7 +544,9 @@ func (s *Server) hubOp(req proto.Request) proto.Response {
 		s.wakeHub()
 		time.Sleep(200 * time.Millisecond) // let the listener catch up, for the status below
 	}
-	return proto.Response{Hub: s.hubInfo()}
+	info := s.hubInfo()
+	info.MirrorNote = note
+	return proto.Response{Hub: info}
 }
 
 // updateHub changes hub mode and saves it; on a failed save nothing changes.
@@ -551,9 +567,11 @@ func (s *Server) updateHub(change func(*state.Hub)) error {
 }
 
 func (s *Server) hubInfo() *proto.HubInfo {
+	mirrors, trouble := s.mirrorList()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	info := &proto.HubInfo{Enabled: s.hub.Enabled, Tailnet: s.hub.Tailnet, Listening: append([]string(nil), s.listening...)}
+	info := &proto.HubInfo{Enabled: s.hub.Enabled, Tailnet: s.hub.Tailnet, Listening: append([]string(nil), s.listening...),
+		Mirrors: mirrors, MirrorTrouble: trouble}
 	for _, p := range s.hub.Peers {
 		info.Peers = append(info.Peers, proto.PeerInfo{Host: p.Host, User: p.User, PairedAt: p.PairedAt.Local().Format("2006-01-02 15:04")})
 	}

@@ -23,6 +23,11 @@ const (
 	HubOn     = "on"
 	HubOff    = "off"
 	HubForget = "forget" // unpair Host
+	// HubMirror keeps copies of Secrets for Host, which the hub then serves
+	// it without asking 1Password; HubUnmirror drops Host's copies of
+	// Secrets, or all of them.
+	HubMirror   = "mirror"
+	HubUnmirror = "unmirror"
 )
 
 // Secret is one environment variable the client wants filled in.
@@ -72,6 +77,26 @@ type HubInfo struct {
 	Tailnet   string     `json:"tailnet,omitempty"`
 	Listening []string   `json:"listening,omitempty"`
 	Peers     []PeerInfo `json:"peers,omitempty"`
+	// Mirrors are the copies kept for paired machines, never their values.
+	Mirrors []MirrorInfo `json:"mirrors,omitempty"`
+	// MirrorTrouble says why the mirror can't serve some or all of what it
+	// holds, when it can't.
+	MirrorTrouble string `json:"mirror_trouble,omitempty"`
+	// MirrorNote is what a change did to the mirror besides what was asked,
+	// such as starting a new one in place of one this build can't read.
+	MirrorNote string `json:"mirror_note,omitempty"`
+}
+
+// MirrorInfo is one copy kept for a paired machine user.
+type MirrorInfo struct {
+	Host      string `json:"host"`
+	User      string `json:"user"`
+	Account   string `json:"account"`
+	Ref       string `json:"ref"`
+	Refreshed string `json:"refreshed"` // the last read from 1Password
+	// Lost is a copy this credlock can't read, such as one an older build
+	// kept, waiting to be read from 1Password again.
+	Lost bool `json:"lost,omitempty"`
 }
 
 // PeerInfo is one paired machine user.
