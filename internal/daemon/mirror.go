@@ -1,9 +1,9 @@
 package daemon
 
-// The mirror (#37): copies of secrets you chose, for paired machines you
-// chose, which the hub serves without asking 1Password. Its file is read for
-// each use and dropped after: values from it stay in memory only as long as
-// any other approval does.
+// The mirror (#37): copies of secrets you chose, which the hub serves to any
+// paired machine, after your Allow, without asking 1Password. Its file is
+// read for each use and dropped after: values from it stay in memory only as
+// long as any other approval does.
 
 import (
 	"context"
@@ -19,7 +19,6 @@ import (
 	"github.com/cdmckay/credlock/internal/mirror"
 	"github.com/cdmckay/credlock/internal/proto"
 	"github.com/cdmckay/credlock/internal/provider"
-	"github.com/cdmckay/credlock/internal/state"
 )
 
 const noMirror = "the mirror runs only on a Mac so far: its key needs the login keychain"
@@ -80,7 +79,8 @@ func (s *Server) checkMirror() {
 	s.mirrorServes()
 }
 
-// mirrorHas counts how many of refs the mirror keeps for origin in account.
+// mirrorHas counts how many of refs in account the mirror can answer for
+// origin: any other machine, never this Mac, which asks 1Password itself.
 func (s *Server) mirrorHas(origin, account string, refs []string) int {
 	if origin == "" || s.Mirror == nil {
 		return 0
@@ -89,14 +89,15 @@ func (s *Server) mirrorHas(origin, account string, refs []string) int {
 	defer s.mirrorMu.Unlock()
 	n := 0
 	for _, e := range s.mirrorServes() {
-		if e.Origin == origin && e.Account == account && slices.Contains(refs, e.Ref) {
+		if e.Account == account && slices.Contains(refs, e.Ref) {
 			n++
 		}
 	}
 	return n
 }
 
-// fromMirror gives the values the mirror keeps for origin among refs.
+// fromMirror gives the values the mirror keeps among refs, for another
+// machine.
 func (s *Server) fromMirror(origin, account string, refs []string) map[string]string {
 	values := map[string]string{}
 	if origin == "" || s.Mirror == nil {
@@ -105,7 +106,7 @@ func (s *Server) fromMirror(origin, account string, refs []string) map[string]st
 	s.mirrorMu.Lock()
 	defer s.mirrorMu.Unlock()
 	for _, e := range s.mirrorServes() {
-		if e.Origin == origin && e.Account == account && slices.Contains(refs, e.Ref) {
+		if e.Account == account && slices.Contains(refs, e.Ref) {
 			values[e.Ref] = e.Value
 		}
 	}
@@ -140,8 +141,8 @@ func (s *Server) refreshMirror(account string, got map[string]string) {
 	}
 }
 
-// mirrorAdd is `credlock hub mirror`: it keeps copies of req's secrets for a
-// paired machine user, after an Allow at this Mac and a read from 1Password.
+// mirrorAdd is `credlock hub mirror`: it keeps copies of req's secrets for
+// every paired machine, after an Allow at this Mac and a read from 1Password.
 // A mirror this build can't read is started anew under a key of its own,
 // keeping the list of what it held, so the rest can be copied again.
 func (s *Server) mirrorAdd(ctx context.Context, req proto.Request, from asker) proto.Response {
@@ -154,9 +155,6 @@ func (s *Server) mirrorAdd(ctx context.Context, req proto.Request, from asker) p
 	if !enabled {
 		return proto.Response{Error: "hub mode is off, so no machine can ask this Mac: turn it on with credlock hub on"}
 	}
-	if req.Host == "" {
-		return proto.Response{Error: "name the machine to keep a copy for"}
-	}
 	refs := uniqueRefs(req.Secrets)
 	if len(refs) == 0 {
 		return proto.Response{Error: "name the op:// references to keep a copy of"}
@@ -166,15 +164,10 @@ func (s *Server) mirrorAdd(ctx context.Context, req proto.Request, from asker) p
 			return proto.Response{Error: err.Error()}
 		}
 	}
-	origin, peer, err := s.findPeer(req.Host)
-	if err != nil {
-		return proto.Response{Error: err.Error()}
-	}
-	who := fmt.Sprintf("%s on %s", peer.User, peer.Host)
 	// A mirror that can't be changed now, such as one behind a locked
 	// keychain, isn't worth an Allow and a read from 1Password.
 	s.mirrorMu.Lock()
-	_, err = s.Mirror.Load()
+	_, err := s.Mirror.Load()
 	s.mirrorMu.Unlock()
 	if err != nil && !errors.Is(err, mirror.ErrLost) {
 		return proto.Response{Error: "the mirror can't be changed now: " + err.Error()}
@@ -189,7 +182,7 @@ func (s *Server) mirrorAdd(ctx context.Context, req proto.Request, from asker) p
 		Requester: from.requester,
 		Account:   firstNonEmpty(req.AccountLabel, req.Account),
 		Secrets:   req.Secrets,
-		Mirror:    who,
+		Mirror:    true,
 		Window:    mirror.MaxAge,
 	})
 	switch {
@@ -219,10 +212,10 @@ func (s *Server) mirrorAdd(ctx context.Context, req proto.Request, from asker) p
 		now := s.Now()
 		for _, ref := range refs {
 			i := slices.IndexFunc(entries, func(e mirror.Entry) bool {
-				return e.Origin == origin && e.Account == req.Account && e.Ref == ref
+				return e.Account == req.Account && e.Ref == ref
 			})
 			if i < 0 {
-				entries = append(entries, mirror.Entry{Origin: origin, Account: req.Account, Ref: ref, Added: now})
+				entries = append(entries, mirror.Entry{Account: req.Account, Ref: ref, Added: now})
 				i = len(entries) - 1
 			}
 			entries[i].Value, entries[i].Refreshed, entries[i].Lost = fetched[ref], now, false
@@ -242,7 +235,7 @@ func (s *Server) mirrorAdd(ctx context.Context, req proto.Request, from asker) p
 
 	s.mu.Lock()
 	s.mirrorTold = false
-	s.uses = append([]menubar.Use{{At: s.Now().Format("15:04"), Command: "kept a copy for " + who, Reason: approve.Clean(req.Reason, logReason), Names: secretNames(req.Secrets)}}, s.uses...)
+	s.uses = append([]menubar.Use{{At: s.Now().Format("15:04"), Command: "kept a copy for paired machines", Reason: approve.Clean(req.Reason, logReason), Names: secretNames(req.Secrets)}}, s.uses...)
 	if len(s.uses) > maxUses {
 		s.uses = s.uses[:maxUses]
 	}
@@ -273,9 +266,10 @@ func (s *Server) loadToChange() ([]mirror.Entry, error) {
 	return entries, err
 }
 
-// mirrorRemove is `credlock hub unmirror`: it drops the copies kept for a
-// machine, or only those of refs. Taking a copy away needs no window.
-func (s *Server) mirrorRemove(name string, refs []string) error {
+// mirrorRemove is `credlock hub unmirror`: it drops the copies of refs, or
+// with none, the whole mirror and its key. Taking a copy away needs no
+// window.
+func (s *Server) mirrorRemove(refs []string) error {
 	if s.Mirror == nil {
 		return errors.New(noMirror)
 	}
@@ -285,41 +279,17 @@ func (s *Server) mirrorRemove(name string, refs []string) error {
 	if err != nil {
 		return err
 	}
-	kept := entries[:0]
-	for _, e := range entries {
-		if !mirrorFor(e.Origin, name) || (len(refs) > 0 && !slices.Contains(refs, e.Ref)) {
-			kept = append(kept, e)
+	if len(refs) == 0 {
+		if len(entries) == 0 {
+			return errors.New("the mirror keeps nothing")
 		}
+		return s.Mirror.Delete()
 	}
-	switch {
-	case len(kept) < len(entries):
-		return s.Mirror.Save(kept)
-	case len(refs) == 0:
-		return fmt.Errorf("the mirror keeps nothing for %s", name)
-	}
-	return fmt.Errorf("the mirror keeps none of %s for %s", strings.Join(refs, ", "), name)
-}
-
-// dropMirrors drops the copies kept for origins, as their machines are
-// forgotten. A mirror that can't be changed keeps them, and the note says so.
-func (s *Server) dropMirrors(origins []string) string {
-	if s.Mirror == nil {
-		return ""
-	}
-	s.mirrorMu.Lock()
-	defer s.mirrorMu.Unlock()
-	entries, err := s.loadToChange()
-	if err != nil {
-		return fmt.Sprintf("Their copies in the mirror couldn't be dropped: %v.", err)
-	}
-	kept := slices.DeleteFunc(entries, func(e mirror.Entry) bool { return slices.Contains(origins, e.Origin) })
+	kept := slices.DeleteFunc(entries, func(e mirror.Entry) bool { return slices.Contains(refs, e.Ref) })
 	if len(kept) == len(entries) {
-		return ""
+		return fmt.Errorf("the mirror keeps none of %s", strings.Join(refs, ", "))
 	}
-	if err := s.Mirror.Save(kept); err != nil {
-		return fmt.Sprintf("Their copies in the mirror couldn't be dropped: %v.", err)
-	}
-	return ""
+	return s.Mirror.Save(kept)
 }
 
 // mirrorList describes the copies for `credlock hub status`, never their
@@ -342,45 +312,14 @@ func (s *Server) mirrorList() ([]proto.MirrorInfo, string) {
 	}
 	var out []proto.MirrorInfo
 	for _, e := range entries {
-		user, host, _ := strings.Cut(e.Origin, "@")
-		out = append(out, proto.MirrorInfo{Host: host, User: user, Account: e.Account, Ref: e.Ref,
+		out = append(out, proto.MirrorInfo{Account: e.Account, Ref: e.Ref,
 			Refreshed: e.Refreshed.Local().Format("2006-01-02 15:04"), Lost: e.Lost})
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if out[i].Host != out[j].Host {
-			return out[i].Host < out[j].Host
-		}
-		if out[i].User != out[j].User {
-			return out[i].User < out[j].User
+		if out[i].Account != out[j].Account {
+			return out[i].Account < out[j].Account
 		}
 		return out[i].Ref < out[j].Ref
 	})
 	return out, trouble
-}
-
-// findPeer finds the paired machine user name means: "user@host", or a host
-// with one paired user.
-func (s *Server) findPeer(name string) (string, state.Peer, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var ids []string
-	for id := range s.hub.Peers {
-		if mirrorFor(id, name) {
-			ids = append(ids, id)
-		}
-	}
-	sort.Strings(ids)
-	switch len(ids) {
-	case 0:
-		return "", state.Peer{}, fmt.Errorf("%s isn't paired with this Mac: a machine pairs the first time it asks, or with credlock pair there", name)
-	case 1:
-		return ids[0], s.hub.Peers[ids[0]], nil
-	}
-	return "", state.Peer{}, fmt.Errorf("more than one user on %s is paired with this Mac: name one, as %s", name, strings.Join(ids, " or "))
-}
-
-// mirrorFor says whether name, "user@host" or a host, means origin.
-func mirrorFor(origin, name string) bool {
-	_, host, _ := strings.Cut(origin, "@")
-	return strings.EqualFold(origin, name) || strings.EqualFold(host, name)
 }

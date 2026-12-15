@@ -23,8 +23,8 @@ func newStore(t *testing.T) (*Store, *Memory) {
 	return &Store{Keys: keys, Now: func() time.Time { return now }}, keys
 }
 
-func entry(origin, ref, value string) Entry {
-	return Entry{Origin: origin, Account: "ACCT", Ref: ref, Value: value, Added: now, Refreshed: now}
+func entry(ref, value string) Entry {
+	return Entry{Account: "ACCT", Ref: ref, Value: value, Added: now, Refreshed: now}
 }
 
 // lostAs is e as a mirror that can't be read lists it.
@@ -80,7 +80,7 @@ func TestAMirrorWithNoFileIsEmpty(t *testing.T) {
 
 func TestACopyComesBackAsItWasSaved(t *testing.T) {
 	s, keys := newStore(t)
-	want := []Entry{entry("me@papaya", "op://v/i/f", "dummy-1"), entry("me@banana", "op://v/i/g", "dummy-2")}
+	want := []Entry{entry("op://v/i/f", "dummy-1"), entry("op://v/i/g", "dummy-2")}
 	save(t, s, want...)
 	got, err := s.Load()
 	if err != nil {
@@ -98,12 +98,12 @@ func TestACopyComesBackAsItWasSaved(t *testing.T) {
 // knows what to copy again, but never a value.
 func TestTheFileShowsWhatItHoldsButNoValue(t *testing.T) {
 	s, _ := newStore(t)
-	save(t, s, entry("me@papaya", "op://vault/item/field", "dummy-value"))
+	save(t, s, entry("op://vault/item/field", "dummy-value"))
 	data := readFile(t)
 	if bytes.Contains(data, []byte("dummy-value")) {
 		t.Error("the file shows the value")
 	}
-	if !bytes.Contains(data, []byte("op://vault/item/field")) || !bytes.Contains(data, []byte("me@papaya")) {
+	if !bytes.Contains(data, []byte("op://vault/item/field")) || !bytes.Contains(data, []byte("ACCT")) {
 		t.Error("the file doesn't list what it holds")
 	}
 	dir, _ := state.Dir()
@@ -118,7 +118,7 @@ func TestTheFileShowsWhatItHoldsButNoValue(t *testing.T) {
 
 func TestAnOlderFilePutBackIsRefused(t *testing.T) {
 	s, keys := newStore(t)
-	kept := entry("me@papaya", "op://v/i/f", "dummy")
+	kept := entry("op://v/i/f", "dummy")
 	save(t, s, kept)
 	old := readFile(t)
 	// Removing the copy, then putting the old file back, must not bring the
@@ -142,7 +142,7 @@ func TestAChangedFileIsRefused(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, keys := newStore(t)
-			kept := entry("me@papaya", "op://v/i/f", "dummy")
+			kept := entry("op://v/i/f", "dummy")
 			save(t, s, kept)
 			data := readFile(t)
 			change(data)
@@ -161,13 +161,13 @@ func TestAChangedFileIsRefused(t *testing.T) {
 // The list in the clear is used only when the copies can't be read.
 func TestAChangedListIsIgnoredWhileTheCopiesRead(t *testing.T) {
 	s, _ := newStore(t)
-	kept := entry("me@papaya", "op://v/i/f", "dummy")
+	kept := entry("op://v/i/f", "dummy")
 	save(t, s, kept)
 	f, err := parse(readFile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, _ := json.Marshal([]Entry{lostAs(entry("me@papaya", "op://v/i/other", ""))})
+	list, _ := json.Marshal([]Entry{lostAs(entry("op://v/i/other", ""))})
 	changed := binary.BigEndian.AppendUint32(append([]byte{}, f.header...), uint32(len(list)))
 	changed = append(append(changed, list...), f.sealed...)
 	putBack(t, changed)
@@ -179,14 +179,14 @@ func TestAChangedListIsIgnoredWhileTheCopiesRead(t *testing.T) {
 
 func TestAMirrorWhoseKeyIsGoneIsLostButSaysWhatItHeld(t *testing.T) {
 	s, keys := newStore(t)
-	kept := entry("me@papaya", "op://v/i/f", "dummy")
-	stale := entry("me@papaya", "op://v/i/stale", "dummy")
+	kept := entry("op://v/i/f", "dummy")
+	stale := entry("op://v/i/stale", "dummy")
 	stale.Refreshed = now.Add(-MaxAge)
 	save(t, s, kept, stale)
 	_ = keys.Delete()
 	wantLost(t, s, kept) // an expired copy isn't worth copying again
 	// The next save starts again, under a new key.
-	save(t, s, entry("me@papaya", "op://v/i/g", "dummy-2"))
+	save(t, s, entry("op://v/i/g", "dummy-2"))
 	if got, err := s.Load(); err != nil || len(got) != 1 || got[0].Ref != "op://v/i/g" {
 		t.Fatalf("got %v, %v", got, err)
 	}
@@ -196,7 +196,7 @@ func TestAMirrorWhoseKeyIsGoneIsLostButSaysWhatItHeld(t *testing.T) {
 // dialog, never written to, only replaced.
 func TestAKeyAnotherBuildMadeIsReplacedNeverUsed(t *testing.T) {
 	s, keys := newStore(t)
-	first, second := entry("me@papaya", "op://v/i/f", "dummy-1"), entry("me@papaya", "op://v/i/g", "dummy-2")
+	first, second := entry("op://v/i/f", "dummy-1"), entry("op://v/i/g", "dummy-2")
 	save(t, s, first, second)
 	old := *keys.Key
 	keys.OtherBuild = true
@@ -218,7 +218,7 @@ func TestAKeyAnotherBuildMadeIsReplacedNeverUsed(t *testing.T) {
 
 func TestALockedKeychainChangesNothing(t *testing.T) {
 	s, keys := newStore(t)
-	kept := entry("me@papaya", "op://v/i/f", "dummy")
+	kept := entry("op://v/i/f", "dummy")
 	save(t, s, kept)
 	before, key := readFile(t), *keys.Key
 	keys.Locked = true
@@ -239,10 +239,10 @@ func TestALockedKeychainChangesNothing(t *testing.T) {
 
 func TestAFileSavedJustBeforeACrashStillOpens(t *testing.T) {
 	s, keys := newStore(t)
-	save(t, s, entry("me@papaya", "op://v/i/f", "dummy"))
+	save(t, s, entry("op://v/i/f", "dummy"))
 	// The second save writes the file, then stops before the key.
 	stale := *keys.Key
-	save(t, s, entry("me@papaya", "op://v/i/f", "dummy-2"))
+	save(t, s, entry("op://v/i/f", "dummy-2"))
 	keys.Key = &stale
 	got, err := s.Load()
 	if err != nil || len(got) != 1 || got[0].Value != "dummy-2" {
@@ -257,8 +257,8 @@ func TestAFileSavedJustBeforeACrashStillOpens(t *testing.T) {
 
 func TestACopyExpiresWithoutARefresh(t *testing.T) {
 	s, _ := newStore(t)
-	fresh := entry("me@papaya", "op://v/i/fresh", "dummy")
-	stale := entry("me@papaya", "op://v/i/stale", "dummy")
+	fresh := entry("op://v/i/fresh", "dummy")
+	stale := entry("op://v/i/stale", "dummy")
 	stale.Refreshed = now.Add(-MaxAge)
 	save(t, s, fresh, stale)
 	got, err := s.Load()
@@ -269,7 +269,7 @@ func TestACopyExpiresWithoutARefresh(t *testing.T) {
 
 func TestDeleteRemovesTheFileAndItsKey(t *testing.T) {
 	s, keys := newStore(t)
-	save(t, s, entry("me@papaya", "op://v/i/f", "dummy"))
+	save(t, s, entry("op://v/i/f", "dummy"))
 	if err := s.Delete(); err != nil {
 		t.Fatal(err)
 	}

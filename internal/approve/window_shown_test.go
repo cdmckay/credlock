@@ -70,8 +70,8 @@ func snapshots(dir string) error {
 	longSearch.Search = strings.TrimSpace(strings.Repeat("metrics collector deploy key ", 4))[:proto.MaxSearch]
 	mirror := sample
 	mirror.Approved, mirror.Window, mirror.Cap = 0, 30*24*time.Hour, 0
-	mirror.Mirror = "alice on papaya"
-	mirror.Command = []string{"credlock", "hub", "mirror", "papaya", "op://Private/Invoice Ninja/credential", "op://Private/Invoice Ninja DB/password"}
+	mirror.Mirror = true
+	mirror.Command = []string{"credlock", "hub", "mirror", "op://Private/Invoice Ninja/credential", "op://Private/Invoice Ninja DB/password"}
 	mirror.Secrets = []proto.Secret{
 		{Name: "Invoice Ninja", Ref: "op://Private/Invoice Ninja/credential"},
 		{Name: "Invoice Ninja DB", Ref: "op://Private/Invoice Ninja DB/password"},

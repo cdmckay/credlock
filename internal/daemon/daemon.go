@@ -91,8 +91,8 @@ type Server struct {
 	// credlock key (state.Key), unless a test makes one.
 	LoadKey func() (ed25519.PrivateKey, error)
 	// Mirror is the hub's copy of secrets chosen for paired machines (#37),
-	// which it serves them without asking 1Password; nil where its key has
-	// nowhere to live.
+	// which it serves any of them, after an Allow, without asking 1Password;
+	// nil where its key has nowhere to live.
 	Mirror *mirror.Store
 
 	// hub is hub mode: whether this Mac answers other machines on its tailnet,

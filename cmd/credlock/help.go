@@ -15,9 +15,9 @@ Usage:
   credlock stop          stop the helper, forgetting everything
   credlock hub [on|off|status|forget HOST]
                          on a Mac: answer other machines on the tailnet
-  credlock hub mirror [HOST [--account ACCOUNT] [--reason TEXT] REF...]
-  credlock hub unmirror HOST [REF...]
-                         on a Mac: keep a copy for a paired machine, or drop it
+  credlock hub mirror [--account ACCOUNT] [--reason TEXT] [REF...]
+  credlock hub unmirror [REF...]
+                         on a Mac: keep a copy for paired machines, or drop it
   credlock pair [--forget] MAC
                          on a machine without 1Password: pair with a Mac,
                          or forget its key after credlock was reinstalled there
@@ -37,16 +37,17 @@ Other machines
   from the one it paired with is refused; after a reinstall on it, run
   'credlock pair --forget MAC', then pair again.
 
-  'credlock hub mirror HOST REF...' keeps a copy on the Mac, after your
-  Allow and a read from 1Password, of secrets you choose for a paired
-  machine. Its requests for them are then answered from the copy, without
-  asking 1Password, still after your Allow. The copy is encrypted, its key
-  is in the login keychain, and it expires after 30 days without a refresh
-  from 1Password. 'credlock hub status' lists the copies (never values),
-  'credlock hub unmirror HOST [REF...]' drops them, and 'credlock hub off'
+  'credlock hub mirror REF...' keeps a copy on the Mac, after your Allow
+  and a read from 1Password, of secrets you choose. Any paired machine's
+  requests for them are then answered from the copy, without asking
+  1Password, still after your Allow; this Mac's own still ask 1Password.
+  The copy is encrypted, its key is in the login keychain, and it expires
+  after 30 days without a refresh from 1Password. 'credlock hub status'
+  lists the copies (never values), 'credlock hub unmirror REF...' drops
+  some, and 'credlock hub unmirror' on its own or 'credlock hub off'
   deletes them all. An upgrade leaves the copies unreadable, so requests go
   to 1Password: run 'credlock hub mirror' on its own at the Mac to copy them
-  again, after an Allow for each machine. credlock never asks macOS for its
+  again, after an Allow for each account. credlock never asks macOS for its
   keychain password: deny such a dialog that names credlock.
 
 Other commands

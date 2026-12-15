@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,9 +22,9 @@ func withMirror(t *testing.T, keys *mirror.Memory) func(*Server) {
 	return func(s *Server) { s.Mirror = &mirror.Store{Keys: keys} }
 }
 
-// mirrorReq asks the hub, from this Mac, to keep copies for host.
-func mirrorReq(host string, secrets ...proto.Secret) proto.Request {
-	return proto.Request{Op: proto.OpHub, Hub: proto.HubMirror, Host: host, Account: "ACMEACCOUNTID",
+// mirrorReq asks the hub, from this Mac, to keep copies for paired machines.
+func mirrorReq(secrets ...proto.Secret) proto.Request {
+	return proto.Request{Op: proto.OpHub, Hub: proto.HubMirror, Account: "ACMEACCOUNTID",
 		Reason: "while I'm away", Command: []string{"credlock", "hub", "mirror"}, Cwd: "/work", Secrets: secrets}
 }
 
@@ -59,12 +60,12 @@ func (r *remote) refused(req proto.Request) string {
 func TestAMirroredSecretIsServedWithoutAsking1Password(t *testing.T) {
 	r, _, key := pairedMirror(t)
 	b := sec("B", "op://v/b/f")
-	resp := r.local(mirrorReq("papaya", b))
-	if resp.Error != "" || resp.Hub == nil || len(resp.Hub.Mirrors) != 1 || resp.Hub.Mirrors[0].Ref != b.Ref || resp.Hub.Mirrors[0].Host != "papaya" {
+	resp := r.local(mirrorReq(b))
+	if resp.Error != "" || resp.Hub == nil || len(resp.Hub.Mirrors) != 1 || resp.Hub.Mirrors[0].Ref != b.Ref {
 		t.Fatalf("mirroring: %+v", resp)
 	}
 	shown := r.h.approver.dialogs()
-	if w := shown[len(shown)-1]; w.Mirror != "me on papaya" || w.Origin != "" || len(w.Secrets) != 1 {
+	if w := shown[len(shown)-1]; !w.Mirror || w.Origin != "" || len(w.Secrets) != 1 {
 		t.Fatalf("the mirror's window showed %+v", w)
 	}
 	fetches := len(r.h.provider.fetches())
@@ -82,20 +83,47 @@ func TestAMirroredSecretIsServedWithoutAsking1Password(t *testing.T) {
 	}
 }
 
-func TestAMirrorServesOnlyItsOwnMachine(t *testing.T) {
-	r, _, _ := pairedMirror(t)
+// A copy is for every paired machine, each after its own Allow, but not for
+// this Mac, which asks 1Password itself.
+func TestAMirrorServesEveryPairedMachineButNotThisMac(t *testing.T) {
+	var mu sync.Mutex
+	host := "papaya"
+	keys := &mirror.Memory{}
+	r := newRemote(t, "papaya", true, withMirror(t, keys), func(s *Server) {
+		s.Identify = func(net.Addr) (string, error) { mu.Lock(); defer mu.Unlock(); return host, nil }
+	})
+	r.ask(newKey(t), "me", resolveReq("acme", sec("A", "op://v/a/f")))
 	b := sec("B", "op://v/b/f")
-	r.local(mirrorReq("papaya", b))
+	r.local(mirrorReq(b))
+
+	// banana pairs after the copy was made, in its own window, and gets it.
+	mu.Lock()
+	host = "banana"
+	mu.Unlock()
 	fetches := len(r.h.provider.fetches())
+	if got, _ := r.ask(newKey(t), "you", resolveReq("acme", b)); got.Values[b.Ref] != "secret:"+b.Ref {
+		t.Fatalf("banana got %+v", got)
+	}
+	if n := len(r.h.provider.fetches()); n != fetches {
+		t.Fatalf("banana's request went to 1Password: %d fetches", n)
+	}
+	shown := r.h.approver.dialogs()
+	if w := shown[len(shown)-1]; w.Origin != "banana" || w.Mirrored != 1 {
+		t.Fatalf("banana's window showed %+v", w)
+	}
+	if w := shown[len(shown)-2]; w.Pairing == "" {
+		t.Fatalf("banana wasn't paired first, in a window of its own: %+v", w)
+	}
+
 	// This Mac's own request for the same secret goes to 1Password.
 	if resp := r.local(resolveReq("ACMEACCOUNTID", b)); resp.Values[b.Ref] == "" {
 		t.Fatalf("this Mac: %+v", resp)
 	}
 	if n := len(r.h.provider.fetches()); n != fetches+1 {
-		t.Fatalf("this Mac was served papaya's copy: %d fetches", n)
+		t.Fatalf("this Mac was served the copy: %d fetches", n)
 	}
 	if w := r.h.approver.dialogs(); w[len(w)-1].Mirrored != 0 {
-		t.Fatalf("this Mac's window counted papaya's copy: %+v", w[len(w)-1])
+		t.Fatalf("this Mac's window counted the copy: %+v", w[len(w)-1])
 	}
 }
 
@@ -128,7 +156,7 @@ func TestACopyIsRefreshedWhenItsSecretIsReadAnyway(t *testing.T) {
 	key := newKey(t)
 	b := sec("B", "op://v/b/f")
 	r.ask(key, "me", resolveReq("acme", sec("A", "op://v/a/f")))
-	r.local(mirrorReq("papaya", b))
+	r.local(mirrorReq(b))
 	// The secret rotates, and this Mac reads it.
 	p.set("new")
 	r.local(resolveReq("ACMEACCOUNTID", b))
@@ -157,7 +185,7 @@ func lost(h *proto.HubInfo) []string {
 func TestAfterAnUpgradeRequestsGoTo1PasswordAndTheMenuBarSaysWhy(t *testing.T) {
 	r, keys, key := pairedMirror(t)
 	b := sec("B", "op://v/b/f")
-	r.local(mirrorReq("papaya", b))
+	r.local(mirrorReq(b))
 	keys.OtherBuild = true // the key is the build before's
 	r.h.server.checkMirror()
 	alerts := r.alerts()
@@ -191,11 +219,11 @@ func TestAfterAnUpgradeRequestsGoTo1PasswordAndTheMenuBarSaysWhy(t *testing.T) {
 func TestMirroringAfterAnUpgradeStartsANewMirrorKeepingTheList(t *testing.T) {
 	r, keys, key := pairedMirror(t)
 	b, c := sec("B", "op://v/b/f"), sec("C", "op://v/c/f")
-	r.local(mirrorReq("papaya", b, c))
+	r.local(mirrorReq(b, c))
 	old := keys.Key.Secret
 	keys.OtherBuild = true
 
-	resp := r.local(mirrorReq("papaya", c))
+	resp := r.local(mirrorReq(c))
 	if resp.Error != "" || !slices.Equal(lost(resp.Hub), []string{b.Ref}) || !strings.Contains(resp.Hub.MirrorNote, "1 copy in the mirror can't be read") {
 		t.Fatalf("mirroring after an upgrade: %+v", resp)
 	}
@@ -214,15 +242,15 @@ func TestMirroringAfterAnUpgradeStartsANewMirrorKeepingTheList(t *testing.T) {
 	}
 }
 
-// `credlock hub mirror` on its own sends one request for each machine user
-// and account with lost copies, each with its own window.
+// `credlock hub mirror` on its own sends one request for each account with
+// lost copies, each with its own window.
 func TestTheBareMirrorCommandCopiesEverythingAgain(t *testing.T) {
 	r, keys, key := pairedMirror(t)
-	key2 := newKey(t)
-	r.ask(key2, "you", resolveReq("acme", sec("A", "op://v/a/f")))
-	b, c := sec("B", "op://v/b/f"), sec("C", "op://v/c/f")
-	r.local(mirrorReq("me@papaya", b, c))
-	r.local(mirrorReq("you@papaya", b))
+	b, c, d := sec("B", "op://v/b/f"), sec("C", "op://v/c/f"), sec("D", "op://v/d/f")
+	r.local(mirrorReq(b, c))
+	other := mirrorReq(d)
+	other.Account = "OTHERACCOUNTID"
+	r.local(other)
 	keys.OtherBuild = true
 
 	reqs := client.MirrorAgainRequests(r.status(), nil, []string{"credlock", "hub", "mirror"}, "/work")
@@ -232,11 +260,11 @@ func TestTheBareMirrorCommandCopiesEverythingAgain(t *testing.T) {
 	windows := len(r.h.approver.dialogs())
 	for _, req := range reqs {
 		if resp := r.local(req); resp.Error != "" {
-			t.Fatalf("%s: %+v", req.Host, resp)
+			t.Fatalf("%s: %+v", req.Account, resp)
 		}
 	}
 	shown := r.h.approver.dialogs()[windows:]
-	if len(shown) != 2 || shown[0].Mirror != "me on papaya" || len(shown[0].Secrets) != 2 || shown[1].Mirror != "you on papaya" {
+	if len(shown) != 2 || !shown[0].Mirror || len(shown[0].Secrets) != 2 || !shown[1].Mirror || len(shown[1].Secrets) != 1 {
 		t.Fatalf("windows: %+v", shown)
 	}
 	h := r.status()
@@ -255,9 +283,9 @@ func TestTheBareMirrorCommandCopiesEverythingAgain(t *testing.T) {
 
 func TestAMirrorWhoseKeyIsGoneIsStartedAgainAndSaysWhatIsLost(t *testing.T) {
 	r, keys, _ := pairedMirror(t)
-	r.local(mirrorReq("papaya", sec("B", "op://v/b/f")))
+	r.local(mirrorReq(sec("B", "op://v/b/f")))
 	_ = keys.Delete() // something deleted the key
-	resp := r.local(mirrorReq("papaya", sec("C", "op://v/c/f")))
+	resp := r.local(mirrorReq(sec("C", "op://v/c/f")))
 	if resp.Error != "" || len(resp.Hub.Mirrors) != 2 || !slices.Equal(lost(resp.Hub), []string{"op://v/b/f"}) || !strings.Contains(resp.Hub.MirrorNote, "credlock hub mirror") {
 		t.Fatalf("got %+v", resp.Hub)
 	}
@@ -266,25 +294,34 @@ func TestAMirrorWhoseKeyIsGoneIsStartedAgainAndSaysWhatIsLost(t *testing.T) {
 func TestALostMirrorCanStillBeCutDown(t *testing.T) {
 	r, keys, _ := pairedMirror(t)
 	b, c := sec("B", "op://v/b/f"), sec("C", "op://v/c/f")
-	r.local(mirrorReq("papaya", b, c))
+	r.local(mirrorReq(b, c))
 	keys.OtherBuild = true
-	resp := r.local(proto.Request{Op: proto.OpHub, Hub: proto.HubUnmirror, Host: "papaya", Secrets: []proto.Secret{{Ref: b.Ref}}})
+	resp := r.local(unmirror(b.Ref))
 	if resp.Error != "" || !slices.Equal(lost(resp.Hub), []string{c.Ref}) || len(resp.Hub.Mirrors) != 1 {
-		t.Fatalf("unmirror: %+v", resp)
+		t.Fatalf("unmirror one: %+v", resp)
 	}
-	resp = r.local(proto.Request{Op: proto.OpHub, Hub: proto.HubForget, Host: "papaya"})
-	if resp.Error != "" || resp.Hub.MirrorNote != "" || len(resp.Hub.Mirrors) != 0 {
-		t.Fatalf("forget: %+v", resp.Hub)
+	resp = r.local(unmirror())
+	if resp.Error != "" || len(resp.Hub.Mirrors) != 0 || keys.Key != nil {
+		t.Fatalf("unmirror all: %+v, key %v", resp.Hub, keys.Key)
 	}
+}
+
+// unmirror is `credlock hub unmirror [REF...]`.
+func unmirror(refs ...string) proto.Request {
+	req := proto.Request{Op: proto.OpHub, Hub: proto.HubUnmirror}
+	for _, ref := range refs {
+		req.Secrets = append(req.Secrets, proto.Secret{Ref: ref})
+	}
+	return req
 }
 
 func TestALockedKeychainLeavesTheMirrorAlone(t *testing.T) {
 	r, keys, _ := pairedMirror(t)
 	b := sec("B", "op://v/b/f")
-	r.local(mirrorReq("papaya", b))
+	r.local(mirrorReq(b))
 	keys.Locked = true
 	windows, fetches := len(r.h.approver.dialogs()), len(r.h.provider.fetches())
-	if err := r.refused(mirrorReq("papaya", sec("C", "op://v/c/f"))); !strings.Contains(err, "locked") {
+	if err := r.refused(mirrorReq(sec("C", "op://v/c/f"))); !strings.Contains(err, "locked") {
 		t.Fatalf("mirroring: %s", err)
 	}
 	if len(r.h.approver.dialogs()) != windows || len(r.h.provider.fetches()) != fetches {
@@ -308,7 +345,7 @@ func TestADeniedMirrorKeepsNothing(t *testing.T) {
 	r, keys, _ := pairedMirror(t)
 	r.h.approver.setAllow(false)
 	fetches := len(r.h.provider.fetches())
-	if resp := r.local(mirrorReq("papaya", sec("B", "op://v/b/f"))); !resp.Denied {
+	if resp := r.local(mirrorReq(sec("B", "op://v/b/f"))); !resp.Denied {
 		t.Fatalf("got %+v", resp)
 	}
 	if len(r.h.provider.fetches()) != fetches || keys.Key != nil {
@@ -316,47 +353,46 @@ func TestADeniedMirrorKeepsNothing(t *testing.T) {
 	}
 }
 
-func TestMirroringNeedsHubModeAndAPairedMachine(t *testing.T) {
+func TestMirroringNeedsHubMode(t *testing.T) {
 	r, _, _ := pairedMirror(t)
-	if err := r.refused(mirrorReq("banana", sec("B", "op://v/b/f"))); !strings.Contains(err, "banana isn't paired") {
-		t.Fatalf("unpaired: %s", err)
-	}
-	if resp := r.local(mirrorReq("me@papaya", sec("B", "op://v/b/f"))); resp.Error != "" {
-		t.Fatalf("user@host: %+v", resp)
-	}
-	if err := r.refused(mirrorReq("")); !strings.Contains(err, "name the machine") {
-		t.Fatalf("no machine: %s", err)
-	}
 	r.h.server.mu.Lock()
 	r.h.server.hub.Enabled = false
 	r.h.server.mu.Unlock()
-	if err := r.refused(mirrorReq("papaya", sec("C", "op://v/c/f"))); !strings.Contains(err, "hub mode is off") {
+	if err := r.refused(mirrorReq(sec("C", "op://v/c/f"))); !strings.Contains(err, "hub mode is off") {
 		t.Fatalf("hub off: %s", err)
 	}
 }
 
-func TestUnmirroringForgettingAndHubOffDropTheCopies(t *testing.T) {
-	r, keys, key := pairedMirror(t)
+func TestUnmirroringAndHubOffDropTheCopiesButForgettingAMachineDoesnt(t *testing.T) {
+	r, keys, _ := pairedMirror(t)
 	b, c := sec("B", "op://v/b/f"), sec("C", "op://v/c/f")
-	r.local(mirrorReq("papaya", b, c))
+	r.local(mirrorReq(b, c))
 
-	resp := r.local(proto.Request{Op: proto.OpHub, Hub: proto.HubUnmirror, Host: "papaya", Secrets: []proto.Secret{{Ref: b.Ref}}})
+	resp := r.local(unmirror(b.Ref))
 	if resp.Error != "" || len(resp.Hub.Mirrors) != 1 || resp.Hub.Mirrors[0].Ref != c.Ref {
 		t.Fatalf("unmirror one: %+v", resp)
 	}
-	if err := r.refused(proto.Request{Op: proto.OpHub, Hub: proto.HubUnmirror, Host: "papaya", Secrets: []proto.Secret{{Ref: b.Ref}}}); !strings.Contains(err, "keeps none of") {
+	if err := r.refused(unmirror(b.Ref)); !strings.Contains(err, "keeps none of") {
 		t.Fatalf("unmirror again: %s", err)
 	}
 
+	// The copies are for whichever machines are paired, so forgetting one
+	// leaves them.
 	resp = r.local(proto.Request{Op: proto.OpHub, Hub: proto.HubForget, Host: "papaya"})
-	if resp.Error != "" || len(resp.Hub.Mirrors) != 0 {
+	if resp.Error != "" || len(resp.Hub.Mirrors) != 1 {
 		t.Fatalf("forget: %+v", resp)
 	}
 
-	// Paired again, mirrored again, then hub mode off deletes the file and
-	// its key.
-	r.ask(key, "me", resolveReq("acme", sec("A", "op://v/a/f")))
-	r.local(mirrorReq("papaya", b))
+	resp = r.local(unmirror())
+	if resp.Error != "" || len(resp.Hub.Mirrors) != 0 || keys.Key != nil {
+		t.Fatalf("unmirror all: %+v, key %v", resp.Hub, keys.Key)
+	}
+	if err := r.refused(unmirror()); !strings.Contains(err, "keeps nothing") {
+		t.Fatalf("unmirror all again: %s", err)
+	}
+
+	// Mirrored again, then hub mode off deletes the file and its key.
+	r.local(mirrorReq(b))
 	r.h.server.Tailnet = func() (tailnetState, error) { return tailnetState{}, nil }
 	if resp := r.local(proto.Request{Op: proto.OpHub, Hub: proto.HubOff}); resp.Error != "" || len(resp.Hub.Mirrors) != 0 {
 		t.Fatalf("off: %+v", resp)

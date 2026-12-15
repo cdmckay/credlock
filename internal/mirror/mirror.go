@@ -1,5 +1,6 @@
-// Package mirror is the hub's copy of secrets you chose for machines you
-// chose, so it can answer them without asking 1Password (#37). The copy is
+// Package mirror is the hub's copy of secrets you chose, so it can answer
+// any paired machine's requests for them, after your Allow, without asking
+// 1Password (#37). The copy is
 // one file in the state folder, sealed with AES-256-GCM, and its key lives in
 // the system's keystore: the login keychain on a Mac.
 //
@@ -17,7 +18,7 @@
 // can't get credlock to seal with one it knows.
 //
 // That is why the file lists what it holds in the clear, beside the sealed
-// copies: references and machines, never values. The list is what a new
+// copies: accounts and references, never values. The list is what a new
 // build copies again.
 package mirror
 
@@ -42,9 +43,8 @@ const File = "mirror"
 // rotated secret's copy goes stale, so it can't be served forever.
 const MaxAge = 30 * 24 * time.Hour
 
-// Entry is one secret kept for one machine user.
+// Entry is one secret kept for paired machines.
 type Entry struct {
-	Origin    string    `json:"origin"` // the machine user it's kept for: "user@host"
 	Account   string    `json:"account"`
 	Ref       string    `json:"ref"`
 	Value     string    `json:"value,omitempty"`

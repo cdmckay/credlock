@@ -23,9 +23,9 @@ const (
 	HubOn     = "on"
 	HubOff    = "off"
 	HubForget = "forget" // unpair Host
-	// HubMirror keeps copies of Secrets for Host, which the hub then serves
-	// it without asking 1Password; HubUnmirror drops Host's copies of
-	// Secrets, or all of them.
+	// HubMirror keeps copies of Secrets, which the hub then serves any
+	// paired machine, after an Allow, without asking 1Password; HubUnmirror
+	// drops the copies of Secrets, or with none, the whole mirror.
 	HubMirror   = "mirror"
 	HubUnmirror = "unmirror"
 )
@@ -87,10 +87,8 @@ type HubInfo struct {
 	MirrorNote string `json:"mirror_note,omitempty"`
 }
 
-// MirrorInfo is one copy kept for a paired machine user.
+// MirrorInfo is one copy kept for paired machines.
 type MirrorInfo struct {
-	Host      string `json:"host"`
-	User      string `json:"user"`
 	Account   string `json:"account"`
 	Ref       string `json:"ref"`
 	Refreshed string `json:"refreshed"` // the last read from 1Password

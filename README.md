@@ -27,7 +27,7 @@ no terminal. There, a bare `op read` asks for Touch ID on every call, because th
 long-lived process, and the 1Password SDK ties its approval to a process.
 
 Secret values never touch stdout, a command line, or an agent's transcript,
-and reach disk only encrypted, in the [mirror](#keeping-a-copy-for-a-machine-the-mirror),
+and reach disk only encrypted, in the [mirror](#keeping-a-copy-for-paired-machines-the-mirror),
 if you keep one. Only the command you approve receives them.
 
 ## Setup
@@ -188,34 +188,36 @@ How it's kept safe:
   running as you there, can use your key. New secrets still need your
   click, and every use shows in the menu bar. More under [Limits](#limits).
 
-### Keeping a copy for a machine: the mirror
+### Keeping a copy for paired machines: the mirror
 
 1Password asks on the Mac before it gives credlock anything: once for each
 new process, again after ten idle minutes, and after any lock. So a request
 from another machine can only be finished by someone at the Mac. The mirror
-is a copy, kept on the Mac, of secrets you choose for a paired machine, which
-the hub then serves that machine without asking 1Password. Your Allow is
-still needed for every request, as before.
+is a copy, kept on the Mac, of secrets you choose, which the hub then serves
+to any paired machine without asking 1Password. Your Allow is still needed
+for every request, as before.
 
 ```sh
-credlock hub mirror papaya --account my op://Private/GitHub/token
+credlock hub mirror --account my op://Private/GitHub/token
 ```
 
 The Mac asks in its window first, then reads the secret from 1Password and
 keeps the copy. `credlock hub status` lists the copies (never their values),
-`credlock hub unmirror papaya [REF...]` drops them, `credlock hub forget`
-drops that machine's, and `credlock hub off` deletes them all. Where more
-than one user on a machine is paired, name one, as `me@papaya`.
+`credlock hub unmirror REF...` drops some, `credlock hub unmirror` on its
+own deletes the mirror and its key, and so does `credlock hub off`.
 
 - **The copy is encrypted,** with AES-256-GCM, in one file,
   `~/.local/state/credlock/mirror`. Its key is in the login keychain, in an
   item only the build of credlock that stored it can read without a dialog,
   and credlock never reads it with one. The helper reads the file for each
   request and keeps nothing of it in memory, past the approval the request
-  gets anyway. The file also lists what it holds, in the clear: references
-  and machines, never values.
-- **It's for that machine alone.** A copy kept for papaya is never served to
-  this Mac or to another machine, which ask 1Password as before.
+  gets anyway. The file also lists what it holds, in the clear: accounts and
+  references, never values.
+- **It's for every paired machine, not this Mac.** Any machine paired with
+  the Mac, including one paired after the copy was made, gets it from the
+  mirror, each request after your Allow. This Mac's own requests ask
+  1Password as before. To keep a machine from it, `credlock hub forget` that
+  machine.
 - **It stays fresh, or expires.** A copy is refreshed whenever credlock reads
   the same secret from 1Password anyway, for any machine, and one not
   refreshed in 30 days is dropped.
@@ -226,7 +228,7 @@ than one user on a machine is paired, name one, as `me@papaya`.
   old build's key, and credlock never asks macOS for it ([why](#limits)).
   Requests then go to 1Password, and the menu bar says why. Run
   `credlock hub mirror` on its own at the Mac: it shows the mirror's window
-  once for each machine, reads the secrets from 1Password again, and keeps
+  once for each account, reads the secrets from 1Password again, and keeps
   them under a new key. `credlock hub status` lists what's waiting.
 
 ## Commands
@@ -240,8 +242,8 @@ than one user on a machine is paired, name one, as `me@papaya`.
 | `credlock clear` | Forget every approved secret. |
 | `credlock stop` | Stop the helper, which forgets everything. |
 | `credlock hub [on \| off \| status \| forget HOST]` | On a Mac: let paired machines on your tailnet ask it ([above](#other-machines-on-your-tailnet)). `off` also stops the helper, forgetting every approval, and deletes the mirror. |
-| `credlock hub mirror [HOST [--account NAME] [--reason TEXT] REF…]` | On a Mac in hub mode: keep a copy of these secrets for a paired machine, served to it without asking 1Password ([the mirror](#keeping-a-copy-for-a-machine-the-mirror)). On its own, copies again what an upgrade left unreadable. |
-| `credlock hub unmirror HOST [REF…]` | Drop the copies kept for a machine, or only these. |
+| `credlock hub mirror [--account NAME] [--reason TEXT] [REF…]` | On a Mac in hub mode: keep a copy of these secrets, served to any paired machine without asking 1Password, still after your Allow ([the mirror](#keeping-a-copy-for-paired-machines-the-mirror)). On its own, copies again what an upgrade left unreadable. |
+| `credlock hub unmirror [REF…]` | Drop these copies, or with none, delete the mirror and its key. |
 | `credlock pair [--forget] MAC` | On a machine without 1Password: pair with a Mac in hub mode, or forget its key after credlock was reinstalled there. |
 
 ## How it works
@@ -323,13 +325,18 @@ mode 0700 and refuses to use if anyone else owns it.
   expire, 30 days after their last refresh. The login keychain stays open
   while the screen is locked (tested), which is how the hub serves them
   while you're away.
+- **Every paired machine can ask for every mirrored secret.** The copies
+  aren't kept per machine, so anything that can use a paired machine's key,
+  such as root there or a program running as its paired user, can ask for
+  any of them while 1Password is locked. Each request still opens the
+  window, which names the machine as Tailscale verified it, and needs your
+  Allow.
 - **A program running as you can lose the mirror's copies, and read what
   they are.** It can delete the mirror or its key, or write over the key,
   which loses the copies until you copy them again; requests go to
   1Password meanwhile. It can't read the key, and credlock never uses one it
   didn't make (tested with a build signed again). It can also read the
-  file's list of which references are mirrored for which machines, and
-  change it, which changes only what `credlock hub mirror` on its own offers
+  file's list of which references are mirrored, and change it, which changes only what `credlock hub mirror` on its own offers
   to copy again, in its window.
 - **Why an upgrade costs a copy: macOS's keychain dialog.** A build that
   can't read a keychain item can ask macOS for it, in a dialog that names

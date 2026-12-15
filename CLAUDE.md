@@ -50,13 +50,15 @@ with the cost of each way around it.
   and error messages. There is deliberately no `credlock read`.
 - Values live in the helper's memory and the command's environment, nowhere
   else, with one exception: the mirror (#37), the copies a person chose to
-  keep for a paired machine. It is one file, sealed with a key that only
+  keep for paired machines. It is one file, sealed with a key that only
   the system's keystore holds, and read for each use, never kept in memory.
   A remote machine keeps nothing between runs.
 - The menu bar icon, status and logs see names, references and times, never
   values.
 - Approvals are kept per origin. One machine's approvals are never served to
-  another.
+  another. The mirror's copies are for every paired machine, but never
+  without that machine's own Allow, and never to the Mac itself, which asks
+  1Password.
 
 ### Fail closed, and never hang
 

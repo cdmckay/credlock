@@ -38,7 +38,7 @@ func Hub(args []string) int {
 		if err != nil {
 			return fail(err)
 		}
-		if m.Host == "" {
+		if len(m.Secrets) == 0 {
 			return mirrorAgain()
 		}
 		account, label, err := ResolveAccount(m.Account, Accounts())
@@ -46,15 +46,15 @@ func Hub(args []string) int {
 			return fail(err)
 		}
 		cwd, _ := os.Getwd()
-		req = proto.Request{Op: proto.OpHub, Hub: proto.HubMirror, Host: m.Host, Account: account, AccountLabel: label,
+		req = proto.Request{Op: proto.OpHub, Hub: proto.HubMirror, Account: account, AccountLabel: label,
 			Reason: m.Reason, Command: append([]string{"credlock"}, os.Args[1:]...), Cwd: cwd, Secrets: m.Secrets}
-	case len(args) >= 2 && args[0] == proto.HubUnmirror:
-		req.Hub, req.Host = proto.HubUnmirror, args[1]
-		for _, ref := range args[2:] {
+	case len(args) > 0 && args[0] == proto.HubUnmirror:
+		req.Hub = proto.HubUnmirror
+		for _, ref := range args[1:] {
 			req.Secrets = append(req.Secrets, proto.Secret{Ref: ref})
 		}
 	default:
-		fmt.Fprintln(os.Stderr, "usage: credlock hub [on | off | status | forget HOST | mirror [HOST [--account ACCOUNT] [--reason TEXT] REF...] | unmirror HOST [REF...]]")
+		fmt.Fprintln(os.Stderr, "usage: credlock hub [on | off | status | forget HOST | mirror [--account ACCOUNT] [--reason TEXT] [REF...] | unmirror [REF...]]")
 		return 2
 	}
 	resp, err := Call(req, true)
@@ -88,11 +88,15 @@ func Hub(args []string) int {
 		fmt.Println("credlock: the helper stopped, so every approval is gone, this Mac's too.")
 		return 0
 	case proto.HubForget:
-		fmt.Printf("credlock: forgot %s, and dropped what the mirror kept for it; it pairs again, in a pairing window, the next time it asks (or with credlock pair there)\n", req.Host)
+		fmt.Printf("credlock: forgot %s; it pairs again, in a pairing window, the next time it asks (or with credlock pair there)\n", req.Host)
 	case proto.HubMirror:
-		fmt.Printf("credlock: kept a copy for %s. Its requests for it are answered without asking 1Password, still after your Allow.\n", req.Host)
+		fmt.Println("credlock: kept a copy. Paired machines' requests for it are answered without asking 1Password, still after your Allow.")
 	case proto.HubUnmirror:
-		fmt.Printf("credlock: dropped the copies for %s\n", req.Host)
+		if len(req.Secrets) == 0 {
+			fmt.Println("credlock: deleted the mirror, and its key")
+		} else {
+			fmt.Println("credlock: dropped those copies from the mirror")
+		}
 	}
 	printHub(resp.Hub)
 	return 0
@@ -114,8 +118,8 @@ func mirrorRefused(resp proto.Response, denied string) (int, bool) {
 
 // mirrorAgain is `credlock hub mirror` on its own: it copies again from
 // 1Password what the mirror kept but this credlock can't read, as an upgrade
-// leaves it. Each machine user and account gets its own window, as when the
-// copy was first made, and a denial stops the rest.
+// leaves it. Each account gets its own window, as when the copy was first
+// made, and a denial stops the rest.
 func mirrorAgain() int {
 	resp, err := Call(proto.Request{Op: proto.OpHub, Hub: proto.HubStatus}, true)
 	if err != nil {
@@ -129,22 +133,22 @@ func mirrorAgain() int {
 		return 0
 	}
 	for _, req := range reqs {
+		in := firstNonEmpty(req.AccountLabel, req.Account)
 		resp, err = Call(req, true)
 		if err != nil {
-			return fail(fmt.Errorf("copying again for %s: %w", req.Host, err))
+			return fail(fmt.Errorf("copying again from %s: %w", in, err))
 		}
-		if code, refused := mirrorRefused(resp, "copying again for "+req.Host+" was denied in the approval dialog, so those copies stay lost"); refused {
+		if code, refused := mirrorRefused(resp, "copying again from "+in+" was denied in the approval dialog, so those copies stay lost"); refused {
 			return code
 		}
-		fmt.Printf("credlock: copied %d again for %s.\n", len(req.Secrets), req.Host)
+		fmt.Printf("credlock: copied %d again from %s.\n", len(req.Secrets), in)
 	}
 	printHub(resp.Hub)
 	return 0
 }
 
 // MirrorAgainRequests are what `credlock hub mirror` on its own asks: one
-// mirror request for each machine user and account whose copies this
-// credlock can't read.
+// mirror request for each account whose copies this credlock can't read.
 func MirrorAgainRequests(h *proto.HubInfo, accountLabels map[string]string, command []string, cwd string) []proto.Request {
 	var reqs []proto.Request
 	if h == nil {
@@ -154,10 +158,9 @@ func MirrorAgainRequests(h *proto.HubInfo, accountLabels map[string]string, comm
 		if !m.Lost {
 			continue
 		}
-		origin := m.User + "@" + m.Host
-		i := slices.IndexFunc(reqs, func(r proto.Request) bool { return r.Host == origin && r.Account == m.Account })
+		i := slices.IndexFunc(reqs, func(r proto.Request) bool { return r.Account == m.Account })
 		if i < 0 {
-			reqs = append(reqs, proto.Request{Op: proto.OpHub, Hub: proto.HubMirror, Host: origin, Account: m.Account,
+			reqs = append(reqs, proto.Request{Op: proto.OpHub, Hub: proto.HubMirror, Account: m.Account,
 				AccountLabel: accountLabels[m.Account], Command: command, Cwd: cwd,
 				Reason: "Copy again what the mirror kept, which this credlock can't read: it was upgraded, or its key was replaced"})
 			i = len(reqs) - 1
@@ -180,21 +183,21 @@ func printHub(h *proto.HubInfo) {
 	fmt.Println("Machines on that tailnet can ask this Mac; each pairs first, with credlock pair or when it first asks, in a pairing window.")
 	if len(h.Peers) == 0 {
 		fmt.Println("No machines paired yet.")
-		return
-	}
-	fmt.Println("Paired:")
-	for _, p := range h.Peers {
-		fmt.Printf("  %s on %s, since %s\n", p.User, p.Host, p.PairedAt)
+	} else {
+		fmt.Println("Paired:")
+		for _, p := range h.Peers {
+			fmt.Printf("  %s on %s, since %s\n", p.User, p.Host, p.PairedAt)
+		}
 	}
 	if len(h.Mirrors) > 0 {
 		names := labels(AccountsWithin(5 * time.Second))
-		fmt.Println("Mirrored, so these machines get them without asking 1Password, still after your Allow:")
+		fmt.Println("Mirrored, so any paired machine gets them without asking 1Password, still after your Allow:")
 		for _, m := range h.Mirrors {
 			when := "refreshed " + m.Refreshed
 			if m.Lost {
 				when = "lost: waiting to be copied again"
 			}
-			fmt.Printf("  %s for %s on %s, in %s, %s\n", m.Ref, m.User, m.Host, firstNonEmpty(names[m.Account], m.Account), when)
+			fmt.Printf("  %s, in %s, %s\n", m.Ref, firstNonEmpty(names[m.Account], m.Account), when)
 		}
 	}
 	if h.MirrorTrouble != "" {
@@ -226,11 +229,11 @@ func itemOf(ref string) string {
 
 // MirrorArgs is a parsed `credlock hub mirror` command line.
 type MirrorArgs struct {
-	Host, Account, Reason string
-	Secrets               []proto.Secret
+	Account, Reason string
+	Secrets         []proto.Secret
 }
 
-// ParseMirror reads `HOST [--account ACCOUNT] [--reason TEXT] REF...`. With
+// ParseMirror reads `[--account ACCOUNT] [--reason TEXT] REF...`. With
 // no variable to name them, the window names secrets after their items.
 // Nothing at all copies again what this credlock can't read, after an
 // upgrade.
@@ -255,17 +258,17 @@ func ParseMirror(args []string) (MirrorArgs, error) {
 			}
 		case strings.HasPrefix(a, "-"):
 			return m, fmt.Errorf("unknown flag %s: credlock hub mirror takes --account and --reason", a)
-		case m.Host == "":
-			m.Host = a
+		case !strings.HasPrefix(a, "op://"):
+			return m, fmt.Errorf("%s isn't an op:// reference: the mirror's copies are for every paired machine, so it takes no machine name", a)
 		default:
 			m.Secrets = append(m.Secrets, proto.Secret{Name: itemOf(a), Ref: a})
 		}
 	}
-	if m.Host == "" && len(m.Secrets) == 0 && m.Account == "" && m.Reason == "" {
+	if len(m.Secrets) == 0 && m.Account == "" && m.Reason == "" {
 		return m, nil // copy again what this credlock can't read
 	}
-	if m.Host == "" || len(m.Secrets) == 0 {
-		return m, errors.New("usage: credlock hub mirror HOST [--account ACCOUNT] [--reason TEXT] op://VAULT/ITEM/FIELD...: name the paired machine, then what to keep a copy of for it")
+	if len(m.Secrets) == 0 {
+		return m, errors.New("usage: credlock hub mirror [--account ACCOUNT] [--reason TEXT] op://VAULT/ITEM/FIELD...: name what to keep a copy of")
 	}
 	if m.Account == "" {
 		m.Account = defaultAccount()
