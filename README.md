@@ -37,7 +37,8 @@ if you keep one. Only the command you approve receives them.
    This is separate from **Integrate with 1Password CLI**.
 2. Install it, one of these ways:
    - Homebrew: `brew install cdmckay/tap/credlock`
-   - Nix: `nix profile install github:cdmckay/credlock`
+   - Nix, on Apple Silicon Macs and Linux:
+     `nix profile install github:cdmckay/credlock`
    - Go, with Apple's command line tools for cgo:
      `go install github.com/cdmckay/credlock/cmd/credlock@latest`. On Linux,
      add `-tags gtk` for the approval window, with GTK 4 and libadwaita's

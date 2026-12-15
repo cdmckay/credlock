@@ -24,6 +24,14 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
   macOS for the keychain password. See
   [#37](https://github.com/cdmckay/credlock/issues/37).
 
+### Fixed
+
+- The Nix flake no longer lists Intel Macs (x86_64-darwin), where it never
+  built: nixpkgs-unstable had dropped them before the flake's first lock.
+  `nix flake check --all-systems` now passes, and the README says the flake
+  is for Apple Silicon Macs and Linux. Homebrew and `go install` don't use
+  the flake.
+
 ### Security
 
 - Mirrored secrets are kept on disk, encrypted, outside 1Password, where
@@ -35,6 +43,14 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
   paired later, without 1Password, while approvals stay per machine. Each
   request still needs your Allow in the window, which names the machine as
   Tailscale verified it.
+- Nix builds and the development shell use Go 1.26.12, which fixes
+  GO-2026-6859 (an HTTP/1 server crash) and GO-2026-7052 (CPU use in
+  `httputil.ReverseProxy`) in `net/http`. credlock serves no HTTP and runs
+  no proxy, so neither is known to affect it, but `net/http` is linked in
+  through the 1Password SDK and govulncheck reports both as reachable. The
+  flake now names Go 1.26 instead of nixpkgs' default `go`, which has moved
+  to 1.27, so the build stays on the line CI tests. Consumer flakes that
+  override the nixpkgs input need a revision with Go 1.26.12.
 
 ## [0.6.0] - 2026-12-03
 

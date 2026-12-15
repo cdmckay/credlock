@@ -7,7 +7,9 @@
 
   outputs = { self, nixpkgs }:
     let
-      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      # No Intel Macs (x86_64-darwin): nixpkgs-unstable dropped them before
+      # this flake's first lock, so their outputs only ever threw.
+      systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
@@ -20,7 +22,10 @@
           version = "${release}+${self.shortRev or self.dirtyShortRev or "unknown"}";
           linux = pkgs.stdenv.hostPlatform.isLinux;
           darwin = pkgs.stdenv.hostPlatform.isDarwin;
-          credlock = { window }: pkgs.buildGoModule {
+          # Go 1.26 by name, not nixpkgs' default go, which has moved on to
+          # 1.27: CI tests the 1.26 line, so the build should be what it tested.
+          # Move both, here and in the dev shell, when Go 1.28 ships.
+          credlock = { window }: pkgs.buildGo126Module {
             pname = "credlock";
             inherit version;
             src = self;
@@ -74,7 +79,8 @@
         {
           default = pkgs.mkShell {
             packages = [
-              pkgs.go
+              # The same Go as the package, above.
+              pkgs.go_1_26
               pkgs.gopls
               pkgs.golangci-lint
             ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
