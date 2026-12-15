@@ -7,6 +7,17 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Security
+
+- Nix builds and the development shell use Go 1.26.12, which fixes
+  GO-2026-6859 (an HTTP/1 server crash) and GO-2026-7052 (CPU use in
+  `httputil.ReverseProxy`) in `net/http`. credlock serves no HTTP and runs
+  no proxy, so neither is known to affect it, but `net/http` is linked in
+  through the 1Password SDK and govulncheck reports both as reachable. The
+  flake now names Go 1.26 instead of nixpkgs' default `go`, which has moved
+  to 1.27, so the build stays on the line CI tests. Consumer flakes that
+  override the nixpkgs input need a revision with Go 1.26.12.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added
