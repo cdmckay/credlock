@@ -418,6 +418,24 @@ func TestALockedKeychainRefusesTheFirstMirrorBeforeTheWindow(t *testing.T) {
 	}
 }
 
+// Unmirroring with the keychain locked changes nothing and says so, and
+// works once it is unlocked.
+func TestUnmirroringWithTheKeychainLockedChangesNothing(t *testing.T) {
+	r, keys, _ := pairedMirror(t)
+	r.local(mirrorReq(sec("B", "op://v/b/f")))
+	keys.Locked = true
+	if err := r.refused(unmirror()); !strings.Contains(err, "locked") {
+		t.Fatalf("unmirror: %s", err)
+	}
+	keys.Locked = false
+	if h := r.status(); len(h.Mirrors) != 1 {
+		t.Fatalf("status after a refused unmirror: %+v", h)
+	}
+	if resp := r.local(unmirror()); resp.Error != "" || keys.Key != nil {
+		t.Fatalf("unmirror once unlocked: %+v, key %v", resp, keys.Key)
+	}
+}
+
 // A keychain that locks partway through a save keeps nothing new, and says
 // so: a paired machine's request for it goes to 1Password.
 func TestACopyTheKeychainLocksMidSaveIsNotKept(t *testing.T) {

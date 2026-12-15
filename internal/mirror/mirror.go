@@ -265,12 +265,14 @@ func (s *Store) Exists() (bool, error) {
 	return err == nil, err
 }
 
-// Delete removes the file and its key.
+// Delete removes the key, then the file. In that order a delete the keychain
+// refuses, such as a locked one, changes nothing, and a file left without
+// its key reads as lost: never a key left to open an old file put back.
 func (s *Store) Delete() error {
-	if err := state.Remove(File); err != nil {
+	if err := s.Keys.Delete(); err != nil {
 		return err
 	}
-	return s.Keys.Delete()
+	return state.Remove(File)
 }
 
 func (s *Store) now() time.Time {
@@ -390,4 +392,10 @@ func (m *Memory) Replace(k Key) error {
 }
 
 // Delete forgets the key.
-func (m *Memory) Delete() error { m.Key, m.OtherBuild = nil, false; return nil }
+func (m *Memory) Delete() error {
+	if m.Locked {
+		return ErrKeystoreLocked
+	}
+	m.Key, m.OtherBuild = nil, false
+	return nil
+}

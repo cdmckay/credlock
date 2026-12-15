@@ -292,6 +292,8 @@ func (k Keychain) Delete() error {
 	switch st := C.kc_delete(service, account); st {
 	case 0, errSecItemNotFound:
 		return nil
+	case errSecInteractionNotAllowed:
+		return ErrKeystoreLocked
 	case errSecInvalidOwnerEdit:
 		return errors.New("the login keychain's \"credlock mirror\" item wasn't made by credlock, and only the program that made it may remove it: " +
 			"delete it in Keychain Access, then try again")

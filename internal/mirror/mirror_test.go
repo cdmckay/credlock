@@ -274,6 +274,26 @@ func TestDeleteRemovesTheFileAndItsKey(t *testing.T) {
 	}
 }
 
+// A delete the keychain refuses changes nothing: the key is never left
+// without its file, where it would open an old file put back.
+func TestADeleteTheKeychainRefusesLeavesTheMirrorAsItWas(t *testing.T) {
+	s, keys := newStore(t)
+	kept := entry("op://v/i/f", "dummy")
+	save(t, s, kept)
+	before := readFile(t)
+	keys.Locked = true
+	if err := s.Delete(); !errors.Is(err, ErrKeystoreLocked) {
+		t.Fatalf("got %v, want ErrKeystoreLocked", err)
+	}
+	keys.Locked = false
+	if !bytes.Equal(readFile(t), before) || keys.Key == nil {
+		t.Fatal("a delete the keychain refused changed the mirror")
+	}
+	if got, err := s.Load(); err != nil || !reflect.DeepEqual(got, []Entry{kept}) {
+		t.Fatalf("after: got %v, %v", got, err)
+	}
+}
+
 // A keychain that locks between reading the key and recording the next
 // number stops the save before the file is touched.
 func TestAKeychainThatLocksMidSaveLeavesTheMirrorAsItWas(t *testing.T) {
