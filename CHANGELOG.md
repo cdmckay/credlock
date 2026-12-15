@@ -7,6 +7,14 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- The Nix flake no longer lists Intel Macs (x86_64-darwin), where it never
+  built: nixpkgs-unstable had dropped them before the flake's first lock.
+  `nix flake check --all-systems` now passes, and the README says the flake
+  is for Apple Silicon Macs and Linux. Homebrew and `go install` don't use
+  the flake.
+
 ### Security
 
 - Nix builds and the development shell use Go 1.26.12, which fixes
