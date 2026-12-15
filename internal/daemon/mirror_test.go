@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cdmckay/credlock/internal/client"
 	"github.com/cdmckay/credlock/internal/mirror"
@@ -399,5 +400,92 @@ func TestUnmirroringAndHubOffDropTheCopiesButForgettingAMachineDoesnt(t *testing
 	}
 	if keys.Key != nil {
 		t.Fatal("hub off left the mirror's key")
+	}
+}
+
+// With no mirror yet, only the keychain says whether a copy could be kept: a
+// locked one refuses before the window, as it does for a mirror there is.
+func TestALockedKeychainRefusesTheFirstMirrorBeforeTheWindow(t *testing.T) {
+	r, keys, _ := pairedMirror(t)
+	keys.Locked = true
+	windows, fetches := len(r.h.approver.dialogs()), len(r.h.provider.fetches())
+	if err := r.refused(mirrorReq(sec("B", "op://v/b/f"))); !strings.Contains(err, "locked") {
+		t.Fatalf("mirroring: %s", err)
+	}
+	if len(r.h.approver.dialogs()) != windows || len(r.h.provider.fetches()) != fetches {
+		t.Fatal("a mirror that can't be kept asked for an Allow, or read 1Password")
+	}
+}
+
+// A keychain that locks partway through a save still leaves the copy kept and
+// served, so the command says it was kept.
+func TestACopyTheKeychainLockedPartwayThroughIsReportedKept(t *testing.T) {
+	r, keys, key := pairedMirror(t)
+	r.local(mirrorReq(sec("B", "op://v/b/f")))
+	keys.LockOnSave = true
+	c := sec("C", "op://v/c/f")
+	resp := r.local(mirrorReq(c))
+	keys.LockOnSave = false
+	if resp.Error != "" || resp.Hub == nil || len(resp.Hub.Mirrors) != 2 || !strings.Contains(resp.Hub.MirrorNote, "locked") {
+		t.Fatalf("mirroring: %+v", resp)
+	}
+	fetches := len(r.h.provider.fetches())
+	if got, _ := r.ask(key, "me", resolveReq("acme", c)); got.Values[c.Ref] != "secret:"+c.Ref {
+		t.Fatalf("papaya got %+v", got)
+	}
+	if len(r.h.provider.fetches()) != fetches {
+		t.Fatal("1Password was asked for a copy the mirror keeps")
+	}
+}
+
+// Two variables naming one copy are two rows in the window, both answered by
+// the mirror, so the window counts both and says 1Password isn't asked.
+func TestTwoVariablesForOneCopyCountTwiceInTheWindow(t *testing.T) {
+	r, _, key := pairedMirror(t)
+	b := sec("B", "op://v/b/f")
+	r.local(mirrorReq(b))
+	fetches := len(r.h.provider.fetches())
+	got, _ := r.ask(key, "me", resolveReq("acme", sec("GH_TOKEN", b.Ref), sec("GITHUB_TOKEN", b.Ref)))
+	if got.Values[b.Ref] != "secret:"+b.Ref {
+		t.Fatalf("papaya got %+v", got)
+	}
+	shown := r.h.approver.dialogs()
+	if w := shown[len(shown)-1]; len(w.Secrets) != 2 || w.Mirrored != 2 {
+		t.Fatalf("papaya's window showed %d rows, %d mirrored", len(w.Secrets), w.Mirrored)
+	}
+	if len(r.h.provider.fetches()) != fetches {
+		t.Fatal("1Password was asked for a copy the mirror keeps")
+	}
+}
+
+// Copies that have all expired stay in the file until it is deleted. An
+// unreadable mirror holding only those has nothing to copy again, so nothing
+// is said at start, and unmirror on its own still deletes it and its key.
+func TestUnmirroringDeletesAMirrorWhoseCopiesHaveAllExpired(t *testing.T) {
+	r, keys, _ := pairedMirror(t)
+	r.local(mirrorReq(sec("B", "op://v/b/f")))
+	later := r.h.server.Now().Add(mirror.MaxAge + time.Hour)
+	r.h.server.mirrorMu.Lock()
+	r.h.server.Mirror.Now = func() time.Time { return later }
+	r.h.server.mirrorMu.Unlock()
+	keys.OtherBuild = true // and unreadable, as after an upgrade
+	r.h.server.checkMirror()
+	if alerts := r.alerts(); len(alerts) != 0 {
+		t.Fatalf("alerts at start: %q", alerts)
+	}
+	if h := r.status(); len(h.Mirrors) != 0 || h.MirrorTrouble != "" {
+		t.Fatalf("status: %+v", h)
+	}
+	if resp := r.local(unmirror()); resp.Error != "" || keys.Key != nil {
+		t.Fatalf("unmirror: %+v, key %v", resp, keys.Key)
+	}
+	r.h.server.mirrorMu.Lock()
+	exists, err := r.h.server.Mirror.Exists()
+	r.h.server.mirrorMu.Unlock()
+	if exists || err != nil {
+		t.Fatalf("the file after unmirror: %v, %v", exists, err)
+	}
+	if err := r.refused(unmirror()); !strings.Contains(err, "keeps nothing") {
+		t.Fatalf("unmirror again: %s", err)
 	}
 }

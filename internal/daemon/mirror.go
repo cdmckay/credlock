@@ -79,17 +79,19 @@ func (s *Server) checkMirror() {
 	s.mirrorServes()
 }
 
-// mirrorHas counts how many of refs in account the mirror can answer for
-// origin: any other machine, never this Mac, which asks 1Password itself.
-func (s *Server) mirrorHas(origin, account string, refs []string) int {
+// mirrorHas counts the secrets the mirror can answer for origin: any other
+// machine, never this Mac, which asks 1Password itself. It counts rows, as the
+// window does, so two variables naming one copy count twice.
+func (s *Server) mirrorHas(origin, account string, secrets []proto.Secret) int {
 	if origin == "" || s.Mirror == nil {
 		return 0
 	}
 	s.mirrorMu.Lock()
 	defer s.mirrorMu.Unlock()
+	served := s.mirrorServes()
 	n := 0
-	for _, e := range s.mirrorServes() {
-		if e.Account == account && slices.Contains(refs, e.Ref) {
+	for _, sec := range secrets {
+		if slices.ContainsFunc(served, func(e mirror.Entry) bool { return e.Account == account && e.Ref == sec.Ref }) {
 			n++
 		}
 	}
@@ -165,9 +167,13 @@ func (s *Server) mirrorAdd(ctx context.Context, req proto.Request, from asker) p
 		}
 	}
 	// A mirror that can't be changed now, such as one behind a locked
-	// keychain, isn't worth an Allow and a read from 1Password.
+	// keychain, isn't worth an Allow and a read from 1Password. With no file
+	// yet, only the keychain says.
 	s.mirrorMu.Lock()
 	_, err := s.Mirror.Load()
+	if err == nil || errors.Is(err, mirror.ErrLost) {
+		err = s.Mirror.Ready()
+	}
 	s.mirrorMu.Unlock()
 	if err != nil && !errors.Is(err, mirror.ErrLost) {
 		return proto.Response{Error: "the mirror can't be changed now: " + err.Error()}
@@ -223,7 +229,8 @@ func (s *Server) mirrorAdd(ctx context.Context, req proto.Request, from asker) p
 		err = s.Mirror.Save(entries)
 	}
 	s.mirrorMu.Unlock()
-	if err != nil {
+	notKept := errors.Is(err, mirror.ErrNumberNotKept)
+	if err != nil && !notKept {
 		return proto.Response{Error: "keeping the copy: " + err.Error()}
 	}
 	note := ""
@@ -231,6 +238,9 @@ func (s *Server) mirrorAdd(ctx context.Context, req proto.Request, from asker) p
 		note = waiting(lost) + "."
 	} else if wasLost {
 		note = "This credlock couldn't read the mirror, so it started it again: every copy it held is back."
+	}
+	if notKept {
+		note = strings.TrimSpace(note + " " + numberNotKept)
 	}
 
 	s.mu.Lock()
@@ -266,30 +276,48 @@ func (s *Server) loadToChange() ([]mirror.Entry, error) {
 	return entries, err
 }
 
+// numberNotKept is the note for a save the keychain locked partway through.
+const numberNotKept = "The login keychain locked before it recorded this change's number, so until the next change an older mirror file put back in its place would still be read."
+
 // mirrorRemove is `credlock hub unmirror`: it drops the copies of refs, or
-// with none, the whole mirror and its key. Taking a copy away needs no
-// window.
-func (s *Server) mirrorRemove(refs []string) error {
+// with none, the whole mirror and its key, whatever it holds, even when it
+// can't be read. Taking a copy away needs no window. The note says anything
+// worth knowing about a change that went through.
+func (s *Server) mirrorRemove(refs []string) (string, error) {
 	if s.Mirror == nil {
-		return errors.New(noMirror)
+		return "", errors.New(noMirror)
 	}
 	s.mirrorMu.Lock()
 	defer s.mirrorMu.Unlock()
+	if len(refs) == 0 {
+		// Expired copies are still in the file, and a key may be left
+		// without one: delete whatever there is.
+		exists, err := s.Mirror.Exists()
+		if err != nil {
+			return "", err
+		}
+		if err := s.Mirror.Delete(); err != nil {
+			return "", err
+		}
+		if !exists {
+			return "", errors.New("the mirror keeps nothing")
+		}
+		return "", nil
+	}
 	entries, err := s.loadToChange()
 	if err != nil {
-		return err
-	}
-	if len(refs) == 0 {
-		if len(entries) == 0 {
-			return errors.New("the mirror keeps nothing")
-		}
-		return s.Mirror.Delete()
+		return "", err
 	}
 	kept := slices.DeleteFunc(entries, func(e mirror.Entry) bool { return slices.Contains(refs, e.Ref) })
 	if len(kept) == len(entries) {
-		return fmt.Errorf("the mirror keeps none of %s", strings.Join(refs, ", "))
+		return "", fmt.Errorf("the mirror keeps none of %s", strings.Join(refs, ", "))
 	}
-	return s.Mirror.Save(kept)
+	if err := s.Mirror.Save(kept); errors.Is(err, mirror.ErrNumberNotKept) {
+		return numberNotKept, nil
+	} else if err != nil {
+		return "", err
+	}
+	return "", nil
 }
 
 // mirrorList describes the copies for `credlock hub status`, never their

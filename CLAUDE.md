@@ -162,6 +162,12 @@ with the cost of each way around it.
   can't, and copies again from 1Password: it never seals with a key it
   didn't make. Its keychain tests run a copy of the test binary signed
   again (`CREDLOCK_KEYCHAIN_TEST=1`), and must never show a dialog.
+- **Which keychain an item is found in is anyone's to change.** Unpinned,
+  `SecItemAdd` writes to the default keychain and every other call searches
+  the search list, and any program running as you can change both with no
+  prompt (`security list-keychains -s`), to a keychain whose password it
+  knows. So the mirror opens the login keychain by its path, from the user
+  database, not `HOME`, and searches it alone.
 
 - **On Linux the 1Password SDK finds the app's library in three fixed
   places,** `/opt/1Password`, `/usr/bin/1password` and `/snap/bin/1password`,

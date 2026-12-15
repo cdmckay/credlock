@@ -532,7 +532,8 @@ func (s *Server) hubOp(req proto.Request) proto.Response {
 			s.forgetOrigin(id)
 		}
 	case proto.HubUnmirror:
-		if err := s.mirrorRemove(uniqueRefs(req.Secrets)); err != nil {
+		var err error
+		if note, err = s.mirrorRemove(uniqueRefs(req.Secrets)); err != nil {
 			return proto.Response{Error: err.Error()}
 		}
 	case proto.HubStatus, "":

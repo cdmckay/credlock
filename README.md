@@ -209,10 +209,12 @@ own deletes the mirror and its key, and so does `credlock hub off`.
 - **The copy is encrypted,** with AES-256-GCM, in one file,
   `~/.local/state/credlock/mirror`. Its key is in the login keychain, in an
   item only the build of credlock that stored it can read without a dialog,
-  and credlock never reads it with one. The helper reads the file for each
-  request and keeps nothing of it in memory, past the approval the request
-  gets anyway. The file also lists what it holds, in the clear: accounts and
-  references, never values.
+  and credlock never reads it with one. credlock looks for it there alone,
+  by the login keychain's path, never through the keychain list macOS
+  searches, which any program running as you can change. The helper reads
+  the file for each request and keeps nothing of it in memory, past the
+  approval the request gets anyway. The file also lists what it holds, in
+  the clear: accounts and references, never values.
 - **It's for every paired machine, not this Mac.** Any machine paired with
   the Mac, including one paired after the copy was made, gets it from the
   mirror, each request after your Allow. This Mac's own requests ask
@@ -223,7 +225,10 @@ own deletes the mirror and its key, and so does `credlock hub off`.
   refreshed in 30 days is dropped.
 - **Putting back an older copy doesn't work.** The key's item holds the
   number of the last file written, and the helper refuses an older file, so
-  a copy you removed can't be restored behind your back.
+  a copy you removed can't be restored behind your back. One exception: if
+  the login keychain locks partway through a change, the change is kept but
+  its number isn't, and the command says so. Until the next change, the file
+  before it would still be read.
 - **After an upgrade, you copy them again.** The new build can't read the
   old build's key, and credlock never asks macOS for it ([why](#limits)).
   Requests then go to 1Password, and the menu bar says why. Run
@@ -335,9 +340,21 @@ mode 0700 and refuses to use if anyone else owns it.
   they are.** It can delete the mirror or its key, or write over the key,
   which loses the copies until you copy them again; requests go to
   1Password meanwhile. It can't read the key, and credlock never uses one it
-  didn't make (tested with a build signed again). It can also read the
-  file's list of which references are mirrored, and change it, which changes only what `credlock hub mirror` on its own offers
-  to copy again, in its window.
+  didn't make (tested with a build signed again), nor one in another
+  keychain: changing which keychains macOS searches doesn't reach it (tested
+  with `HOME`, where macOS looks for that list, pointed elsewhere). It can
+  also read the file's list of which references are mirrored, and change
+  it, which changes only what `credlock hub mirror` on its own offers to
+  copy again, in its window.
+- **Known attack vector: a program running as you can swap the login
+  keychain file.** `~/Library/Keychains/login.keychain-db` is yours, so a
+  program running as you can put a keychain whose password it knows in its
+  place. The mirror's key isn't in it, so the copies are lost, as after an
+  upgrade, and the next `credlock hub mirror` makes a new key in that
+  keychain, where the program can read it and the copies sealed with it.
+  Every app loses your login keychain while the swap lasts, which shows.
+  Nothing lets credlock check the file: its password is your login
+  password, which credlock never sees.
 - **Why an upgrade costs a copy: macOS's keychain dialog.** A build that
   can't read a keychain item can ask macOS for it, in a dialog that names
   the program asking and wants your login password. Any program can show

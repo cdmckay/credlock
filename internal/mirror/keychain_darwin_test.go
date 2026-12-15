@@ -43,12 +43,13 @@ func TestTheKeychainKeepsTheKey(t *testing.T) {
 	if err := k.Delete(); err != nil {
 		t.Fatalf("deleting what isn't there: %v", err)
 	}
-	// A save whose item has gone since adds it again.
-	if err := k.Save(want); err != nil {
-		t.Fatal(err)
+	// A save whose item has gone since never adds one: the key it would add
+	// has already sealed the file.
+	if err := k.Save(want); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("saving with no item: got %v, want ErrNoKey", err)
 	}
-	if got, err := k.Load(); err != nil || got != want {
-		t.Fatalf("after saving with no item: got %v, %v", got.Counter, err)
+	if _, err := k.Load(); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("after saving with no item: got %v, want ErrNoKey", err)
 	}
 }
 
@@ -115,6 +116,32 @@ func TestAKeyAnotherProgramWroteIsNeverRead(t *testing.T) {
 	}
 }
 
+// credlock finds the key in the login keychain of the user it runs as, never
+// where its environment points. A program running as you can change the
+// default keychain and the search list with no prompt, and HOME is where
+// macOS looks for both; a key found that way could be one that program
+// planted or can read. So a copy of this build run with HOME somewhere else
+// still reads and writes the real item.
+func TestTheKeyIsFoundWhereverHomePoints(t *testing.T) {
+	k, want := keychainTest(t, func(here Keychain) []string {
+		got, err := here.Load()
+		steps := []string{"load=" + outcome(err)}
+		got.Counter++
+		err = here.Save(got)
+		return append(steps, "save="+outcome(err))
+	})
+	if err := k.Replace(want); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, runBuild(t, false, k.Account, "HOME="+t.TempDir()), map[string]string{
+		"load": "ok",
+		"save": "ok",
+	})
+	if got, err := k.Load(); err != nil || got.Counter != want.Counter+1 {
+		t.Fatalf("after the run with HOME elsewhere: got %v, %v", got.Counter, err)
+	}
+}
+
 // keychainTest skips unless asked, and gives an item name of the test's own,
 // deleted after, and a key that guards nothing. In the other build it runs
 // other against the item it's given instead, prints what that reports, and
@@ -168,26 +195,37 @@ func expect(t *testing.T, got, want map[string]string) {
 // item named account, and gives what it reported.
 func runOtherBuild(t *testing.T, account string) map[string]string {
 	t.Helper()
+	return runBuild(t, true, account)
+}
+
+// runBuild runs this test's other half against the item named account, in a
+// copy of this test binary signed again when resign is set, or in this one,
+// with env added to its environment, and gives what it reported.
+func runBuild(t *testing.T, resign bool, account string, env ...string) map[string]string {
+	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
+	bin := self
+	if resign {
+		data, err := os.ReadFile(self)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin = filepath.Join(t.TempDir(), "other")
+		if err := os.WriteFile(bin, data, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("codesign", "-f", "-s", "-", "-i", "credlock.mirror.other", bin).CombinedOutput(); err != nil {
+			t.Fatalf("signing the other build: %v: %s", err, out)
+		}
 	}
-	other := filepath.Join(t.TempDir(), "other")
-	if err := os.WriteFile(other, data, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("codesign", "-f", "-s", "-", "-i", "credlock.mirror.other", other).CombinedOutput(); err != nil {
-		t.Fatalf("signing the other build: %v: %s", err, out)
-	}
-	cmd := exec.Command(other, "-test.run", "^"+t.Name()+"$")
-	cmd.Env = append(os.Environ(), "CREDLOCK_KEYCHAIN_OTHER="+account)
+	cmd := exec.Command(bin, "-test.run", "^"+t.Name()+"$")
+	cmd.Env = append(append(os.Environ(), "CREDLOCK_KEYCHAIN_OTHER="+account), env...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatalf("the other build: %v: %s", err, out)
+		t.Fatalf("the other run: %v: %s", err, out)
 	}
 	got := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {

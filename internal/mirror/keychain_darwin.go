@@ -3,12 +3,45 @@ package mirror
 /*
 #cgo CFLAGS: -Wno-deprecated-declarations
 #cgo LDFLAGS: -framework Security -framework CoreFoundation
+#include <limits.h>
+#include <pwd.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <Security/Security.h>
 #include <CoreFoundation/CoreFoundation.h>
 
-static CFMutableDictionaryRef query(const char *service, const char *account) {
+// login_keychain opens the login keychain of the user credlock runs as, at
+// the path the user database gives. Never by HOME, the default keychain or
+// the search list: any program running as that user can point those at a
+// keychain whose password it knows, and read or plant the key there. A login
+// keychain that isn't there is an error, never a fallback.
+static OSStatus login_keychain(SecKeychainRef *kc) {
+	*kc = NULL;
+	struct passwd pw, *found = NULL;
+	char buf[4096];
+	if (getpwuid_r(getuid(), &pw, buf, sizeof buf, &found) != 0 || !found || !pw.pw_dir) return errSecNoSuchKeychain;
+	char path[PATH_MAX];
+	if (snprintf(path, sizeof path, "%s/Library/Keychains/login.keychain-db", pw.pw_dir) >= (int)sizeof path) return errSecParam;
+	OSStatus st = SecKeychainOpen(path, kc);
+	if (st) return st;
+	SecKeychainStatus status = 0;
+	st = SecKeychainGetStatus(*kc, &status);
+	if (st) {
+		CFRelease(*kc);
+		*kc = NULL;
+	}
+	return st;
+}
+
+// query names the item, in the login keychain alone: as the keychain to add
+// it to when adding, or as the only one searched.
+static OSStatus query(const char *service, const char *account, int adding, CFMutableDictionaryRef *out) {
+	*out = NULL;
+	SecKeychainRef kc = NULL;
+	OSStatus st = login_keychain(&kc);
+	if (st) return st;
 	CFMutableDictionaryRef q = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	CFDictionarySetValue(q, kSecClass, kSecClassGenericPassword);
 	CFStringRef s = CFStringCreateWithCString(NULL, service, kCFStringEncodingUTF8);
@@ -17,21 +50,32 @@ static CFMutableDictionaryRef query(const char *service, const char *account) {
 	CFStringRef a = CFStringCreateWithCString(NULL, account, kCFStringEncodingUTF8);
 	CFDictionarySetValue(q, kSecAttrAccount, a);
 	CFRelease(a);
-	return q;
+	if (adding) {
+		CFDictionarySetValue(q, kSecUseKeychain, kc);
+	} else {
+		CFArrayRef list = CFArrayCreate(NULL, (const void **)&kc, 1, &kCFTypeArrayCallBacks);
+		CFDictionarySetValue(q, kSecMatchSearchList, list);
+		CFRelease(list);
+	}
+	CFRelease(kc);
+	*out = q;
+	return errSecSuccess;
 }
 
 // kc_read copies the item's data into out, which holds cap bytes. It never
 // shows a dialog: a read that would need one fails instead.
 static OSStatus kc_read(const char *service, const char *account, unsigned char *out, long cap, long *n) {
 	SecKeychainSetUserInteractionAllowed(false);
-	CFMutableDictionaryRef q = query(service, account);
+	*n = 0;
+	CFMutableDictionaryRef q = NULL;
+	OSStatus st = query(service, account, 0, &q);
+	if (st) return st;
 	CFDictionarySetValue(q, kSecReturnData, kCFBooleanTrue);
 	CFDictionarySetValue(q, kSecMatchLimit, kSecMatchLimitOne);
 	CFDictionarySetValue(q, kSecUseAuthenticationUI, kSecUseAuthenticationUIFail);
 	CFTypeRef found = NULL;
-	OSStatus st = SecItemCopyMatching(q, &found);
+	st = SecItemCopyMatching(q, &found);
 	CFRelease(q);
-	*n = 0;
 	if (st == errSecSuccess && found) {
 		CFDataRef d = (CFDataRef)found;
 		*n = CFDataGetLength(d);
@@ -44,11 +88,13 @@ static OSStatus kc_read(const char *service, const char *account, unsigned char 
 // kc_update changes the item's data in place.
 static OSStatus kc_update(const char *service, const char *account, const unsigned char *data, long n) {
 	SecKeychainSetUserInteractionAllowed(false);
+	CFMutableDictionaryRef q = NULL;
+	OSStatus st = query(service, account, 0, &q);
+	if (st) return st;
 	CFDataRef d = CFDataCreate(NULL, data, n);
-	CFMutableDictionaryRef q = query(service, account);
 	CFMutableDictionaryRef change = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
 	CFDictionarySetValue(change, kSecValueData, d);
-	OSStatus st = SecItemUpdate(q, change);
+	st = SecItemUpdate(q, change);
 	CFRelease(change);
 	CFRelease(q);
 	CFRelease(d);
@@ -80,9 +126,10 @@ static OSStatus kc_add_open(const char *service, const char *account, const unsi
 		}
 		CFRelease(acls);
 	}
+	CFMutableDictionaryRef q = NULL;
+	if (st == errSecSuccess) st = query(service, account, 1, &q);
 	if (st == errSecSuccess) {
 		CFDataRef d = CFDataCreate(NULL, data, n);
-		CFMutableDictionaryRef q = query(service, account);
 		CFDictionarySetValue(q, kSecValueData, d);
 		CFDictionarySetValue(q, kSecAttrLabel, CFSTR("credlock mirror key"));
 		CFDictionarySetValue(q, kSecAttrAccess, access);
@@ -96,8 +143,10 @@ static OSStatus kc_add_open(const char *service, const char *account, const unsi
 
 static OSStatus kc_delete(const char *service, const char *account) {
 	SecKeychainSetUserInteractionAllowed(false);
-	CFMutableDictionaryRef q = query(service, account);
-	OSStatus st = SecItemDelete(q);
+	CFMutableDictionaryRef q = NULL;
+	OSStatus st = query(service, account, 0, &q);
+	if (st) return st;
+	st = SecItemDelete(q);
 	CFRelease(q);
 	return st;
 }
@@ -120,10 +169,12 @@ import (
 	"unsafe"
 )
 
-// The key's item in the login keychain. Another program running as you can
-// see these names, delete the item and write one in its place, but never get
-// credlock to use what it wrote: the item is readable without a dialog only
-// by the build that last wrote it, and credlock never reads it with one.
+// The key's item in the login keychain, found there alone: never through the
+// default keychain or the search list, which any program running as you can
+// change. Another program running as you can see these names, delete the item
+// and write one in its place, but never get credlock to use what it wrote:
+// the item is readable without a dialog only by the build that last wrote it,
+// and credlock never reads it with one.
 const (
 	keychainService = "credlock mirror"
 	keychainAccount = "key"
@@ -188,21 +239,24 @@ func (k Keychain) read() ([]byte, C.OSStatus) {
 	return buf[:n], 0
 }
 
-// Save writes the key over the one this build loaded, or adds it if the item
-// has gone since.
+// Save writes the key over the one this build loaded. An item that has gone
+// since is ErrNoKey, never added again: the key has already sealed the file,
+// so it goes nowhere but the item it came from, and the copies count as lost.
 func (k Keychain) Save(key Key) error {
 	service, account := k.names()
 	defer C.free(unsafe.Pointer(service))
 	defer C.free(unsafe.Pointer(account))
 	data := encodeKey(key)
-	st := C.kc_update(service, account, (*C.uchar)(unsafe.Pointer(&data[0])), C.long(len(data)))
-	if st == errSecItemNotFound {
-		st = C.kc_add_open(service, account, (*C.uchar)(unsafe.Pointer(&data[0])), C.long(len(data)))
-	}
-	if st != 0 {
+	switch st := C.kc_update(service, account, (*C.uchar)(unsafe.Pointer(&data[0])), C.long(len(data))); st {
+	case 0:
+		return nil
+	case errSecItemNotFound:
+		return ErrNoKey
+	case errSecInteractionNotAllowed:
+		return ErrKeystoreLocked
+	default:
 		return keychainError("storing the mirror's key in the login keychain", st)
 	}
-	return nil
 }
 
 // Replace deletes whatever item has the key's name and adds a new one, then

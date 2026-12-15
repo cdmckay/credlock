@@ -15,7 +15,10 @@
 // key of its own the next time it saves, and the copies are read from
 // 1Password again after an Allow. So credlock only ever seals with a key it
 // made: another program can replace the key, which loses the copies, but it
-// can't get credlock to seal with one it knows.
+// can't get credlock to seal with one it knows. The key is found in the
+// login keychain alone, by its path, never through the default keychain or
+// the search list, which any program running as you can point at a keychain
+// whose password it knows.
 //
 // That is why the file lists what it holds in the clear, beside the sealed
 // copies: accounts and references, never values. The list is what a new
@@ -70,7 +73,9 @@ type Keys interface {
 	// there is one this build can't read, ErrKeystoreLocked when nothing can
 	// be read for now.
 	Load() (Key, error)
-	// Save updates the key this build loaded.
+	// Save updates the key this build loaded: ErrNoKey when it has gone
+	// since, never adding one, as the key has already sealed the file, and
+	// ErrKeystoreLocked when it can't be written for now.
 	Save(Key) error
 	// Replace puts a new key in place of whatever is there, readable by this
 	// build alone.
@@ -91,6 +96,11 @@ var (
 	// ErrLost is a mirror whose copies this build can't read. Load gives
 	// what they were, marked Lost, and the next save makes a new key.
 	ErrLost = errors.New("this credlock can't read the mirror's copies")
+	// ErrNumberNotKept is a save whose file is in place and opens, but whose
+	// number the keystore didn't take, as when the login keychain locks
+	// between the two. It is kept as a crash there would leave it, and the
+	// next save numbers past it.
+	ErrNumberNotKept = errors.New("the copies are saved, but the login keychain locked before it recorded their number")
 )
 
 // lost says why the copies can't be read, and what to do.
@@ -142,7 +152,15 @@ func (s *Store) Load() ([]Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	gone := func(why string) ([]Entry, error) { return s.live(f.listed, true), lost(why) }
+	// Copies that have all expired are nothing to copy again, nor to warn
+	// about: they couldn't be served anyway.
+	gone := func(why string) ([]Entry, error) {
+		listed := s.live(f.listed, true)
+		if len(listed) == 0 {
+			return nil, nil
+		}
+		return listed, lost(why)
+	}
 	key, err := s.Keys.Load()
 	switch {
 	case errors.Is(err, ErrNoKey):
@@ -195,7 +213,13 @@ func (s *Store) Save(entries []Entry) error {
 		if err := s.write(entries, key); err != nil {
 			return err
 		}
-		return s.Keys.Save(key)
+		if err := s.Keys.Save(key); errors.Is(err, ErrKeystoreLocked) {
+			// The file opens with the key as it stands: the save is done.
+			return ErrNumberNotKept
+		} else if err != nil {
+			return err
+		}
+		return nil
 	case errors.Is(err, ErrNoKey), errors.Is(err, ErrOtherBuild):
 		fresh := Key{Counter: 1}
 		if _, err := rand.Read(fresh.Secret[:]); err != nil {
@@ -244,6 +268,25 @@ func (s *Store) write(entries []Entry, key Key) error {
 		return err
 	}
 	return state.WriteFile(File, data)
+}
+
+// Ready says whether a save could go ahead now: ErrKeystoreLocked, or
+// another keystore error, when it couldn't, whether or not there is a file.
+func (s *Store) Ready() error {
+	_, err := s.Keys.Load()
+	if errors.Is(err, ErrNoKey) || errors.Is(err, ErrOtherBuild) {
+		return nil // a save makes a new key
+	}
+	return err
+}
+
+// Exists says whether there is a mirror file, whatever it holds.
+func (s *Store) Exists() (bool, error) {
+	_, err := state.ReadFile(File)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Delete removes the file and its key.
@@ -329,6 +372,9 @@ type Memory struct {
 	OtherBuild bool
 	// Locked makes everything report ErrKeystoreLocked.
 	Locked bool
+	// LockOnSave makes Save alone report ErrKeystoreLocked, as when the
+	// keychain locks between a load and a save.
+	LockOnSave bool
 }
 
 // Load gives the key.
@@ -347,8 +393,10 @@ func (m *Memory) Load() (Key, error) {
 // Save stores the key, as the build that made it.
 func (m *Memory) Save(k Key) error {
 	switch {
-	case m.Locked:
+	case m.Locked, m.LockOnSave:
 		return ErrKeystoreLocked
+	case m.Key == nil:
+		return ErrNoKey
 	case m.OtherBuild:
 		return ErrOtherBuild
 	}

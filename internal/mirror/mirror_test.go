@@ -280,3 +280,54 @@ func TestDeleteRemovesTheFileAndItsKey(t *testing.T) {
 		t.Fatalf("got %v, %v", got, err)
 	}
 }
+
+// A keychain that locks between writing the file and recording its number
+// leaves the copies kept, as a crash there would, so the save says so rather
+// than failing. The next save numbers past it.
+func TestASaveTheKeychainLockedPartwayThroughIsKept(t *testing.T) {
+	s, keys := newStore(t)
+	save(t, s, entry("op://v/i/f", "dummy"))
+	keys.LockOnSave = true
+	if err := s.Save([]Entry{entry("op://v/i/f", "dummy-2")}); !errors.Is(err, ErrNumberNotKept) {
+		t.Fatalf("got %v, want ErrNumberNotKept", err)
+	}
+	keys.LockOnSave = false
+	if got, err := s.Load(); err != nil || len(got) != 1 || got[0].Value != "dummy-2" {
+		t.Fatalf("after the save: got %v, %v", got, err)
+	}
+	save(t, s, entry("op://v/i/f", "dummy-3"))
+	if got, err := s.Load(); err != nil || len(got) != 1 || got[0].Value != "dummy-3" {
+		t.Fatalf("after the next save: got %v, %v", got, err)
+	}
+}
+
+// Lost copies that have all expired are nothing to copy again or warn about:
+// such a mirror reads as empty, though its file stays until it is deleted.
+func TestALostMirrorWhoseCopiesHaveExpiredIsEmpty(t *testing.T) {
+	s, keys := newStore(t)
+	save(t, s, entry("op://v/i/f", "dummy"))
+	keys.OtherBuild = true
+	s.Now = func() time.Time { return now.Add(MaxAge) }
+	if got, err := s.Load(); err != nil || got != nil {
+		t.Fatalf("got %v, %v, want nothing", got, err)
+	}
+	if exists, err := s.Exists(); !exists || err != nil {
+		t.Fatalf("exists: %v, %v", exists, err)
+	}
+}
+
+// Whether a save could go ahead is the keychain's to say, with no file yet
+// too.
+func TestReadyAsksTheKeychainEvenWithNoFile(t *testing.T) {
+	s, keys := newStore(t)
+	if err := s.Ready(); err != nil {
+		t.Fatalf("no key yet: %v, want ready, as a save makes one", err)
+	}
+	keys.Locked = true
+	if err := s.Ready(); !errors.Is(err, ErrKeystoreLocked) {
+		t.Fatalf("locked: got %v, want ErrKeystoreLocked", err)
+	}
+	if exists, err := s.Exists(); exists || err != nil {
+		t.Fatalf("exists: %v, %v", exists, err)
+	}
+}

@@ -375,7 +375,7 @@ func (s *Server) resolve(ctx context.Context, req proto.Request, from asker) pro
 			Account:   firstNonEmpty(req.AccountLabel, req.Account),
 			Secrets:   missing,
 			Approved:  len(uniqueRefs(req.Secrets)) - len(refs),
-			Mirrored:  s.mirrorHas(origin, req.Account, refs),
+			Mirrored:  s.mirrorHas(origin, req.Account, missing),
 			Window:    window,
 			Cap:       most,
 		})
