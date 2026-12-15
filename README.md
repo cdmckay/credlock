@@ -139,7 +139,10 @@ single Mac needs none of this.
    shows a pairing window with a four-digit code, the terminal shows the
    same code, and its Pair button pairs them. From then on `credlock run`
    just works there. (Or set `[client] hubs = ["potato"]` in `~/.config/credlock/config.toml`,
-   and the first request pairs in its own window.)
+   and the first request pairs in its own window.) `--account` there takes
+   the same names as on the Mac, which resolves them with its own account
+   list. The Mac remembers that list in its state folder, for when
+   1Password is locked and `op` can't give it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/pairing-window-dark.png">
@@ -226,10 +229,10 @@ own deletes the mirror and its key, and so does `credlock hub off`.
   refreshed in 30 days is dropped.
 - **Putting back an older copy doesn't work.** The key's item holds the
   number of the last file written, and the helper refuses an older file, so
-  a copy you removed can't be restored behind your back. One exception: if
-  the login keychain locks partway through a change, the change is kept but
-  its number isn't, and the command says so. Until the next change, the file
-  before it would still be read.
+  a copy you removed can't be restored behind your back. Each change records
+  its number before it writes the file, so one cut short, by a crash or a
+  keychain that locks, never leaves an older file that opens: at worst the
+  copies are lost, and `credlock hub mirror` copies them again.
 - **After an upgrade, you copy them again.** The new build can't read the
   old build's key, and credlock never asks macOS for it ([why](#limits)).
   Requests then go to 1Password, and the menu bar says why. Run
@@ -375,7 +378,10 @@ mode 0700 and refuses to use if anyone else owns it.
   lets any program running as you, and listen on the helper's socket in its
   place: the client doesn't check what answers there, so that program would
   see every secret you approve from then on. Neither needs code inside
-  credlock's processes, so the hardened runtime doesn't stop them.
+  credlock's processes, so the hardened runtime doesn't stop them. It can
+  also edit the account list a hub remembers (`accounts.json` in the state
+  folder), so that a name another machine gives resolves to a different one
+  of your accounts, under a label of its choosing.
 - On a Mac, a build without the hardened runtime, such as `go install`'s or
   a Homebrew install from before the formula signed it, loads whatever
   library `DYLD_INSERT_LIBRARIES` names (tested), so a program running as you

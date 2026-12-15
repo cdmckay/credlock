@@ -80,6 +80,9 @@ type Server struct {
 	// first list it gets: op waits while 1Password is locked, and a request
 	// the cache can answer mustn't.
 	Accounts func() []client.Account
+	// RememberAccounts keeps the list Accounts gives in the state folder,
+	// for when op can't answer. Off in tests, which keep no state.
+	RememberAccounts bool
 
 	// Tailnet reports this Mac's Tailscale state: tailscaleStatus, unless a
 	// test fakes it.
@@ -186,6 +189,7 @@ func Main(version string) error {
 	if keys, err := mirror.SystemKeys(); err == nil {
 		s.Mirror = &mirror.Store{Keys: keys}
 	}
+	s.RememberAccounts = true
 	// Hub mode, as `credlock hub on` left it. Unreadable state must not stop
 	// the helper serving this Mac, so it is reported and hub mode left off.
 	if hub, err := state.LoadHub(); err != nil {

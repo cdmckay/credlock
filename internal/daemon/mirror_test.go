@@ -14,13 +14,14 @@ import (
 	"github.com/cdmckay/credlock/internal/client"
 	"github.com/cdmckay/credlock/internal/mirror"
 	"github.com/cdmckay/credlock/internal/proto"
+	"github.com/cdmckay/credlock/internal/state"
 )
 
 // withMirror gives the hub a mirror whose key is kept in memory, in a state
 // folder of the test's own.
 func withMirror(t *testing.T, keys *mirror.Memory) func(*Server) {
 	t.Setenv("CREDLOCK_STATE", filepath.Join(t.TempDir(), "state"))
-	return func(s *Server) { s.Mirror = &mirror.Store{Keys: keys} }
+	return func(s *Server) { s.Mirror, s.RememberAccounts = &mirror.Store{Keys: keys}, true }
 }
 
 // mirrorReq asks the hub, from this Mac, to keep copies for paired machines.
@@ -417,24 +418,77 @@ func TestALockedKeychainRefusesTheFirstMirrorBeforeTheWindow(t *testing.T) {
 	}
 }
 
-// A keychain that locks partway through a save still leaves the copy kept and
-// served, so the command says it was kept.
-func TestACopyTheKeychainLockedPartwayThroughIsReportedKept(t *testing.T) {
+// A keychain that locks partway through a save keeps nothing new, and says
+// so: a paired machine's request for it goes to 1Password.
+func TestACopyTheKeychainLocksMidSaveIsNotKept(t *testing.T) {
 	r, keys, key := pairedMirror(t)
 	r.local(mirrorReq(sec("B", "op://v/b/f")))
 	keys.LockOnSave = true
 	c := sec("C", "op://v/c/f")
-	resp := r.local(mirrorReq(c))
+	err := r.refused(mirrorReq(c))
 	keys.LockOnSave = false
-	if resp.Error != "" || resp.Hub == nil || len(resp.Hub.Mirrors) != 2 || !strings.Contains(resp.Hub.MirrorNote, "locked") {
-		t.Fatalf("mirroring: %+v", resp)
+	if !strings.Contains(err, "locked") {
+		t.Fatalf("mirroring: %s", err)
+	}
+	if h := r.status(); len(h.Mirrors) != 1 {
+		t.Fatalf("status: %+v", h)
 	}
 	fetches := len(r.h.provider.fetches())
 	if got, _ := r.ask(key, "me", resolveReq("acme", c)); got.Values[c.Ref] != "secret:"+c.Ref {
 		t.Fatalf("papaya got %+v", got)
 	}
+	if len(r.h.provider.fetches()) != fetches+1 {
+		t.Fatal("a copy that wasn't kept was served from the mirror")
+	}
+}
+
+// Other machines name an account by its sign-in address or email, and the
+// copies are kept by account ID. op can't list the accounts while 1Password
+// is locked, so a helper started since uses the list it remembered, learned
+// when the copy was made.
+func TestACopyIsFoundByItsAccountsAddressWhile1PasswordIsLocked(t *testing.T) {
+	var mu sync.Mutex
+	locked := false
+	keys := &mirror.Memory{}
+	r := newRemote(t, "papaya", true, withMirror(t, keys), func(s *Server) {
+		list := s.Accounts
+		s.Accounts = func() []client.Account {
+			mu.Lock()
+			defer mu.Unlock()
+			if locked {
+				return nil // op waits while 1Password is locked, and gives up
+			}
+			return list()
+		}
+	})
+	key := newKey(t)
+	r.ask(key, "me", resolveReq("acme", sec("A", "op://v/a/f")))
+	// Learned when mirroring, not from that request.
+	restart := func() {
+		r.h.server.mu.Lock()
+		r.h.server.known = nil
+		r.h.server.mu.Unlock()
+	}
+	if err := state.Remove(accountsFile); err != nil {
+		t.Fatal(err)
+	}
+	restart()
+	b := sec("B", "op://v/b/f")
+	r.local(mirrorReq(b))
+
+	mu.Lock()
+	locked = true
+	mu.Unlock()
+	restart()
+	fetches := len(r.h.provider.fetches())
+	if got, _ := r.ask(key, "me", resolveReq("acme", b)); got.Values[b.Ref] != "secret:"+b.Ref {
+		t.Fatalf("papaya got %+v", got)
+	}
 	if len(r.h.provider.fetches()) != fetches {
 		t.Fatal("1Password was asked for a copy the mirror keeps")
+	}
+	if w := r.h.approver.dialogs(); w[len(w)-1].Mirrored != 1 || w[len(w)-1].Account != "acme.1password.com (me@acme.example)" {
+		t.Fatalf("papaya's window showed %+v", w[len(w)-1])
 	}
 }
 

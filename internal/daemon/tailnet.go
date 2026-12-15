@@ -532,8 +532,7 @@ func (s *Server) hubOp(req proto.Request) proto.Response {
 			s.forgetOrigin(id)
 		}
 	case proto.HubUnmirror:
-		var err error
-		if note, err = s.mirrorRemove(uniqueRefs(req.Secrets)); err != nil {
+		if err := s.mirrorRemove(uniqueRefs(req.Secrets)); err != nil {
 			return proto.Response{Error: err.Error()}
 		}
 	case proto.HubStatus, "":
@@ -582,9 +581,12 @@ func (s *Server) hubInfo() *proto.HubInfo {
 }
 
 // accountList is this Mac's 1Password accounts: the first list Accounts
-// gives, kept, so op is asked once rather than on every request. Without one
-// (1Password locked, or no op), accounts pass through as given, which works
-// for an account ID.
+// gives, kept, so op is asked once rather than on every request. op can't
+// answer while 1Password is locked, which is when the mirror answers other
+// machines, so the list is remembered too: a helper started since still
+// resolves a sign-in address or email to the account ID its copies are kept
+// under. With neither (no op, never answered), accounts pass through as
+// given, which works for an account ID.
 func (s *Server) accountList() []client.Account {
 	s.mu.Lock()
 	known := s.known
@@ -593,12 +595,46 @@ func (s *Server) accountList() []client.Account {
 		return known
 	}
 	got := s.Accounts()
-	if len(got) > 0 {
-		s.mu.Lock()
-		s.known = got
-		s.mu.Unlock()
+	if len(got) == 0 {
+		return s.rememberedAccounts() // not kept: op is asked again next time
+	}
+	s.mu.Lock()
+	s.known = got
+	s.mu.Unlock()
+	s.rememberAccounts(got)
+	return got
+}
+
+// accountsFile is where the hub remembers the account list, in the state
+// folder: IDs, sign-in addresses and emails, nothing secret.
+const accountsFile = "accounts.json"
+
+func (s *Server) rememberedAccounts() []client.Account {
+	if !s.RememberAccounts {
+		return nil
+	}
+	data, err := state.ReadFile(accountsFile)
+	if err != nil {
+		return nil
+	}
+	var got []client.Account
+	if json.Unmarshal(data, &got) != nil {
+		return nil
 	}
 	return got
+}
+
+func (s *Server) rememberAccounts(got []client.Account) {
+	if !s.RememberAccounts {
+		return
+	}
+	data, err := json.Marshal(got)
+	if err == nil {
+		err = state.WriteFile(accountsFile, data)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "credlock helper: remembering the account list:", err)
+	}
 }
 
 var tailscaleCLI = sync.OnceValue(func() string {

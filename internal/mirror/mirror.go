@@ -92,15 +92,10 @@ var (
 	ErrOtherBuild = errors.New("its key was made by another build of credlock, as an upgrade leaves it, or replaced by another program")
 	// ErrKeystoreLocked is a keystore that can't be read for now, such as a
 	// locked login keychain. It passes: nothing is lost or replaced.
-	ErrKeystoreLocked = errors.New("the login keychain is locked, so the mirror can't be read for now")
+	ErrKeystoreLocked = errors.New("the login keychain is locked, so the mirror can't be read until you unlock it (security unlock-keychain ~/Library/Keychains/login.keychain-db)")
 	// ErrLost is a mirror whose copies this build can't read. Load gives
 	// what they were, marked Lost, and the next save makes a new key.
 	ErrLost = errors.New("this credlock can't read the mirror's copies")
-	// ErrNumberNotKept is a save whose file is in place and opens, but whose
-	// number the keystore didn't take, as when the login keychain locks
-	// between the two. It is kept as a crash there would leave it, and the
-	// next save numbers past it.
-	ErrNumberNotKept = errors.New("the copies are saved, but the login keychain locked before it recorded their number")
 )
 
 // lost says why the copies can't be read, and what to do.
@@ -175,7 +170,7 @@ func (s *Store) Load() ([]Entry, error) {
 		return gone("its file doesn't match its key: damaged, or changed by something else")
 	}
 	if f.counter < key.Counter {
-		return gone(fmt.Sprintf("its file is older than the last one written (number %d, not %d): an old copy was put back", f.counter, key.Counter))
+		return gone(fmt.Sprintf("its file is older than the last one written (number %d, not %d): an old copy was put back, or a save was cut short", f.counter, key.Counter))
 	}
 	var c contents
 	if err := json.Unmarshal(plain, &c); err != nil {
@@ -203,23 +198,20 @@ func (s *Store) live(entries []Entry, lose bool) []Entry {
 // Save replaces every copy with entries, under a new number. When this build
 // can't read the key, or there is none, it makes a new one: it never seals
 // with a key it found.
+//
+// The number goes into the keychain before the file is written, so no file
+// is ever ahead of the key. A file behind it was put back, or its save was
+// cut short, and either way it is refused: copies lost to a crash are copied
+// again, but a removed copy never comes back.
 func (s *Store) Save(entries []Entry) error {
 	key, err := s.Keys.Load()
 	switch {
 	case err == nil:
-		// Past the last file this key sealed, too: a save that stopped
-		// after writing the file and before the key left the file ahead.
-		key.Counter = max(key.Counter, s.sealedCounter(key)) + 1
-		if err := s.write(entries, key); err != nil {
+		key.Counter++
+		if err := s.Keys.Save(key); err != nil {
 			return err
 		}
-		if err := s.Keys.Save(key); errors.Is(err, ErrKeystoreLocked) {
-			// The file opens with the key as it stands: the save is done.
-			return ErrNumberNotKept
-		} else if err != nil {
-			return err
-		}
-		return nil
+		return s.write(entries, key)
 	case errors.Is(err, ErrNoKey), errors.Is(err, ErrOtherBuild):
 		fresh := Key{Counter: 1}
 		if _, err := rand.Read(fresh.Secret[:]); err != nil {
@@ -231,22 +223,6 @@ func (s *Store) Save(entries []Entry) error {
 		return s.write(entries, fresh)
 	}
 	return err
-}
-
-// sealedCounter is the number of the file key sealed, or 0 for any other.
-func (s *Store) sealedCounter(key Key) uint64 {
-	data, err := state.ReadFile(File)
-	if err != nil {
-		return 0
-	}
-	f, err := parse(data)
-	if err != nil {
-		return 0
-	}
-	if _, err := f.open(key.Secret); err != nil {
-		return 0
-	}
-	return f.counter
 }
 
 func (s *Store) write(entries []Entry, key Key) error {

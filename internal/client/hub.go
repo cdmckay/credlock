@@ -143,6 +143,10 @@ func mirrorAgain() int {
 		}
 		fmt.Printf("credlock: copied %d again from %s.\n", len(req.Secrets), in)
 	}
+	// The last answer's note is what still holds once every account is done.
+	if resp.Hub != nil && resp.Hub.MirrorNote != "" {
+		fmt.Fprintln(os.Stderr, "credlock:", resp.Hub.MirrorNote)
+	}
 	printHub(resp.Hub)
 	return 0
 }

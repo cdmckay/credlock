@@ -21,7 +21,9 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
   its own or `credlock hub off` deletes them all. An upgrade leaves the
   copies unreadable, and `credlock hub mirror` on its own copies them again
   from 1Password, after your Allow for each account. credlock never asks
-  macOS for the keychain password. See
+  macOS for the keychain password. The hub remembers its 1Password account
+  list, so another machine's `--account my` or email still finds the copies
+  while 1Password is locked. See
   [#37](https://github.com/cdmckay/credlock/issues/37).
 
 ### Fixed

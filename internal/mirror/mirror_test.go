@@ -237,22 +237,15 @@ func TestALockedKeychainChangesNothing(t *testing.T) {
 	}
 }
 
-func TestAFileSavedJustBeforeACrashStillOpens(t *testing.T) {
+// A save records its number before it writes its file. One cut short in
+// between leaves the file behind the key, which reads as put back: the copies
+// are lost and copied again, rather than an older file ever opening.
+func TestASaveCutShortBeforeItsFileLosesTheCopies(t *testing.T) {
 	s, keys := newStore(t)
-	save(t, s, entry("op://v/i/f", "dummy"))
-	// The second save writes the file, then stops before the key.
-	stale := *keys.Key
-	save(t, s, entry("op://v/i/f", "dummy-2"))
-	keys.Key = &stale
-	got, err := s.Load()
-	if err != nil || len(got) != 1 || got[0].Value != "dummy-2" {
-		t.Fatalf("got %v, %v", got, err)
-	}
-	// The next save numbers past the file, not just past the key.
-	save(t, s, got...)
-	if keys.Key.Counter != 3 {
-		t.Fatalf("counter %d, want 3", keys.Key.Counter)
-	}
+	kept := entry("op://v/i/f", "dummy")
+	save(t, s, kept)
+	keys.Key.Counter++ // the next save recorded its number, then stopped
+	wantLost(t, s, kept)
 }
 
 func TestACopyExpiresWithoutARefresh(t *testing.T) {
@@ -281,23 +274,23 @@ func TestDeleteRemovesTheFileAndItsKey(t *testing.T) {
 	}
 }
 
-// A keychain that locks between writing the file and recording its number
-// leaves the copies kept, as a crash there would, so the save says so rather
-// than failing. The next save numbers past it.
-func TestASaveTheKeychainLockedPartwayThroughIsKept(t *testing.T) {
+// A keychain that locks between reading the key and recording the next
+// number stops the save before the file is touched.
+func TestAKeychainThatLocksMidSaveLeavesTheMirrorAsItWas(t *testing.T) {
 	s, keys := newStore(t)
-	save(t, s, entry("op://v/i/f", "dummy"))
+	kept := entry("op://v/i/f", "dummy")
+	save(t, s, kept)
+	before, key := readFile(t), *keys.Key
 	keys.LockOnSave = true
-	if err := s.Save([]Entry{entry("op://v/i/f", "dummy-2")}); !errors.Is(err, ErrNumberNotKept) {
-		t.Fatalf("got %v, want ErrNumberNotKept", err)
+	if err := s.Save([]Entry{entry("op://v/i/f", "dummy-2")}); !errors.Is(err, ErrKeystoreLocked) {
+		t.Fatalf("got %v, want ErrKeystoreLocked", err)
 	}
 	keys.LockOnSave = false
-	if got, err := s.Load(); err != nil || len(got) != 1 || got[0].Value != "dummy-2" {
-		t.Fatalf("after the save: got %v, %v", got, err)
+	if !bytes.Equal(readFile(t), before) || *keys.Key != key {
+		t.Fatal("a save the keychain refused changed the mirror")
 	}
-	save(t, s, entry("op://v/i/f", "dummy-3"))
-	if got, err := s.Load(); err != nil || len(got) != 1 || got[0].Value != "dummy-3" {
-		t.Fatalf("after the next save: got %v, %v", got, err)
+	if got, err := s.Load(); err != nil || !reflect.DeepEqual(got, []Entry{kept}) {
+		t.Fatalf("after: got %v, %v", got, err)
 	}
 }
 
