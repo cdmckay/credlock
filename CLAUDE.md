@@ -49,11 +49,16 @@ with the cost of each way around it.
 - Never print, log or write a secret value, including in tests, debug output
   and error messages. There is deliberately no `credlock read`.
 - Values live in the helper's memory and the command's environment, nowhere
-  else. A remote machine keeps nothing between runs.
+  else, with one exception: the mirror (#37), the copies a person chose to
+  keep for paired machines. It is one file, sealed with a key that only
+  the system's keystore holds, and read for each use, never kept in memory.
+  A remote machine keeps nothing between runs.
 - The menu bar icon, status and logs see names, references and times, never
   values.
 - Approvals are kept per origin. One machine's approvals are never served to
-  another.
+  another. The mirror's copies are for every paired machine, but never
+  without that machine's own Allow, and never to the Mac itself, which asks
+  1Password.
 
 ### Fail closed, and never hang
 
@@ -149,6 +154,21 @@ with the cost of each way around it.
   login the running helper is launchd's. So `credlock hub on` never reloads a
   loaded job, which would drop every approval. `credlock hub off` stops the
   helper on purpose, first, so it exits cleanly, then unloads the job.
+- **A keychain item is readable without a dialog only by the build that
+  last wrote it,** and any program running as you can write over it without
+  one, which moves it to that program. The dialog another build gets wants
+  the login password, and any program can show one naming credlock. So the
+  mirror reads its key silently or not at all, makes a new key when it
+  can't, and copies again from 1Password: it never seals with a key it
+  didn't make. Its keychain tests run a copy of the test binary signed
+  again (`CREDLOCK_KEYCHAIN_TEST=1`), and must never show a dialog.
+- **Which keychain an item is found in is anyone's to change.** Unpinned,
+  `SecItemAdd` writes to the default keychain and every other call searches
+  the search list, and any program running as you can change both with no
+  prompt (`security list-keychains -s`), to a keychain whose password it
+  knows. So the mirror opens the login keychain by its path, from the user
+  database, not `HOME`, and searches it alone.
+
 - **On Linux the 1Password SDK finds the app's library in three fixed
   places,** `/opt/1Password`, `/usr/bin/1password` and `/snap/bin/1password`,
   with no override. NixOS keeps 1Password in the Nix store, so it needs a

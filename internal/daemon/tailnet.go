@@ -488,6 +488,7 @@ func (s *Server) forgetOrigin(origin string) {
 // hubOp is `credlock hub`: turning hub mode on and off, unpairing a machine,
 // and saying where things stand.
 func (s *Server) hubOp(req proto.Request) proto.Response {
+	note := ""
 	switch req.Hub {
 	case proto.HubOn:
 		st, err := s.Tailnet()
@@ -503,6 +504,14 @@ func (s *Server) hubOp(req proto.Request) proto.Response {
 	case proto.HubOff:
 		if err := s.updateHub(func(h *state.Hub) { h.Enabled = false }); err != nil {
 			return proto.Response{Error: err.Error()}
+		}
+		// With nobody to serve, the copies go too.
+		if s.Mirror != nil {
+			s.mirrorMu.Lock()
+			if err := s.Mirror.Delete(); err != nil {
+				note = fmt.Sprintf("The mirror couldn't be deleted: %v.", err)
+			}
+			s.mirrorMu.Unlock()
 		}
 	case proto.HubForget:
 		var gone []string
@@ -522,6 +531,10 @@ func (s *Server) hubOp(req proto.Request) proto.Response {
 		for _, id := range gone {
 			s.forgetOrigin(id)
 		}
+	case proto.HubUnmirror:
+		if err := s.mirrorRemove(uniqueRefs(req.Secrets)); err != nil {
+			return proto.Response{Error: err.Error()}
+		}
 	case proto.HubStatus, "":
 	default:
 		return proto.Response{Error: fmt.Sprintf("unknown hub action %q", req.Hub)}
@@ -530,7 +543,9 @@ func (s *Server) hubOp(req proto.Request) proto.Response {
 		s.wakeHub()
 		time.Sleep(200 * time.Millisecond) // let the listener catch up, for the status below
 	}
-	return proto.Response{Hub: s.hubInfo()}
+	info := s.hubInfo()
+	info.MirrorNote = note
+	return proto.Response{Hub: info}
 }
 
 // updateHub changes hub mode and saves it; on a failed save nothing changes.
@@ -551,9 +566,11 @@ func (s *Server) updateHub(change func(*state.Hub)) error {
 }
 
 func (s *Server) hubInfo() *proto.HubInfo {
+	mirrors, trouble := s.mirrorList()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	info := &proto.HubInfo{Enabled: s.hub.Enabled, Tailnet: s.hub.Tailnet, Listening: append([]string(nil), s.listening...)}
+	info := &proto.HubInfo{Enabled: s.hub.Enabled, Tailnet: s.hub.Tailnet, Listening: append([]string(nil), s.listening...),
+		Mirrors: mirrors, MirrorTrouble: trouble}
 	for _, p := range s.hub.Peers {
 		info.Peers = append(info.Peers, proto.PeerInfo{Host: p.Host, User: p.User, PairedAt: p.PairedAt.Local().Format("2006-01-02 15:04")})
 	}
@@ -564,9 +581,12 @@ func (s *Server) hubInfo() *proto.HubInfo {
 }
 
 // accountList is this Mac's 1Password accounts: the first list Accounts
-// gives, kept, so op is asked once rather than on every request. Without one
-// (1Password locked, or no op), accounts pass through as given, which works
-// for an account ID.
+// gives, kept, so op is asked once rather than on every request. op can't
+// answer while 1Password is locked, which is when the mirror answers other
+// machines, so the list is remembered too: a helper started since still
+// resolves a sign-in address or email to the account ID its copies are kept
+// under. With neither (no op, never answered), accounts pass through as
+// given, which works for an account ID.
 func (s *Server) accountList() []client.Account {
 	s.mu.Lock()
 	known := s.known
@@ -575,12 +595,46 @@ func (s *Server) accountList() []client.Account {
 		return known
 	}
 	got := s.Accounts()
-	if len(got) > 0 {
-		s.mu.Lock()
-		s.known = got
-		s.mu.Unlock()
+	if len(got) == 0 {
+		return s.rememberedAccounts() // not kept: op is asked again next time
+	}
+	s.mu.Lock()
+	s.known = got
+	s.mu.Unlock()
+	s.rememberAccounts(got)
+	return got
+}
+
+// accountsFile is where the hub remembers the account list, in the state
+// folder: IDs, sign-in addresses and emails, nothing secret.
+const accountsFile = "accounts.json"
+
+func (s *Server) rememberedAccounts() []client.Account {
+	if !s.RememberAccounts {
+		return nil
+	}
+	data, err := state.ReadFile(accountsFile)
+	if err != nil {
+		return nil
+	}
+	var got []client.Account
+	if json.Unmarshal(data, &got) != nil {
+		return nil
 	}
 	return got
+}
+
+func (s *Server) rememberAccounts(got []client.Account) {
+	if !s.RememberAccounts {
+		return
+	}
+	data, err := json.Marshal(got)
+	if err == nil {
+		err = state.WriteFile(accountsFile, data)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "credlock helper: remembering the account list:", err)
+	}
 }
 
 var tailscaleCLI = sync.OnceValue(func() string {

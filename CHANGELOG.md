@@ -7,6 +7,25 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+### Added
+
+- The mirror, on a Mac in hub mode: `credlock hub mirror REF...` keeps a
+  copy of secrets you choose, after your Allow and a read from 1Password.
+  Any paired machine's requests for them are then answered from the copy
+  without asking 1Password, still after your Allow, so they work while
+  1Password is locked. The copy is one encrypted file, and its key is in
+  the login keychain. It is refreshed whenever credlock reads the same
+  secret from 1Password anyway, and expires after 30 days without a
+  refresh. `credlock hub status` lists the copies, never their values,
+  `credlock hub unmirror REF...` drops some, and `credlock hub unmirror` on
+  its own or `credlock hub off` deletes them all. An upgrade leaves the
+  copies unreadable, and `credlock hub mirror` on its own copies them again
+  from 1Password, after your Allow for each account. credlock never asks
+  macOS for the keychain password. The hub remembers its 1Password account
+  list, so another machine's `--account my` or email still finds the copies
+  while 1Password is locked. See
+  [#37](https://github.com/cdmckay/credlock/issues/37).
+
 ### Fixed
 
 - The Nix flake no longer lists Intel Macs (x86_64-darwin), where it never
@@ -17,6 +36,15 @@ breaking change, and how a release is cut, is in [RELEASING.md](RELEASING.md).
 
 ### Security
 
+- Mirrored secrets are kept on disk, encrypted, outside 1Password, where
+  1Password's lock, and losing access to the vault, don't reach them until
+  they expire. Before, values lived only in memory. Nothing is mirrored
+  unless you run `credlock hub mirror` and allow it. The mirror's file lists
+  which references are mirrored in the clear, never their values.
+- A mirrored secret can be asked for by every paired machine, including one
+  paired later, without 1Password, while approvals stay per machine. Each
+  request still needs your Allow in the window, which names the machine as
+  Tailscale verified it.
 - Nix builds and the development shell use Go 1.26.12, which fixes
   GO-2026-6859 (an HTTP/1 server crash) and GO-2026-7052 (CPU use in
   `httputil.ReverseProxy`) in `net/http`. credlock serves no HTTP and runs

@@ -23,6 +23,7 @@ import (
 	"github.com/cdmckay/credlock/internal/approve"
 	"github.com/cdmckay/credlock/internal/client"
 	"github.com/cdmckay/credlock/internal/menubar"
+	"github.com/cdmckay/credlock/internal/mirror"
 	"github.com/cdmckay/credlock/internal/platform"
 	"github.com/cdmckay/credlock/internal/proto"
 	"github.com/cdmckay/credlock/internal/provider"
@@ -79,6 +80,9 @@ type Server struct {
 	// first list it gets: op waits while 1Password is locked, and a request
 	// the cache can answer mustn't.
 	Accounts func() []client.Account
+	// RememberAccounts keeps the list Accounts gives in the state folder,
+	// for when op can't answer. Off in tests, which keep no state.
+	RememberAccounts bool
 
 	// Tailnet reports this Mac's Tailscale state: tailscaleStatus, unless a
 	// test fakes it.
@@ -89,6 +93,10 @@ type Server struct {
 	// LoadKey gives the key the hub proves itself with: this Mac user's
 	// credlock key (state.Key), unless a test makes one.
 	LoadKey func() (ed25519.PrivateKey, error)
+	// Mirror is the hub's copy of secrets chosen for paired machines (#37),
+	// which it serves any of them, after an Allow, without asking 1Password;
+	// nil where its key has nowhere to live.
+	Mirror *mirror.Store
 
 	// hub is hub mode: whether this Mac answers other machines on its tailnet,
 	// and who is paired. A hub stays up instead of idling out.
@@ -122,8 +130,12 @@ type Server struct {
 	// told is when names last went back without anything held: a search,
 	// or a request that failed after Allow. The icon shows for an hour after.
 	told time.Time
+	// mirrorTold is set once the menu bar has been told the mirror can't
+	// serve everything it holds, until it can again.
+	mirrorTold bool
 
-	asking sync.Mutex // one approval at a time, so one request can't hide behind another
+	asking   sync.Mutex // one approval at a time, so one request can't hide behind another
+	mirrorMu sync.Mutex // one reader or writer of the mirror's file at a time
 }
 
 // NewServer makes a server with credlock's lifetimes.
@@ -174,6 +186,10 @@ func Main(version string) error {
 	if menubar.Supported {
 		s.Bar = menubar.New(s.act)
 	}
+	if keys, err := mirror.SystemKeys(); err == nil {
+		s.Mirror = &mirror.Store{Keys: keys}
+	}
+	s.RememberAccounts = true
 	// Hub mode, as `credlock hub on` left it. Unreadable state must not stop
 	// the helper serving this Mac, so it is reported and hub mode left off.
 	if hub, err := state.LoadHub(); err != nil {
@@ -183,6 +199,7 @@ func Main(version string) error {
 	}
 	go s.serveTailnet(time.Tick(time.Minute))
 	go s.reap(time.Tick(Sweep))
+	go s.checkMirror()
 	return s.Serve(ln)
 }
 
@@ -277,7 +294,14 @@ func (s *Server) handle(conn *net.UnixConn) {
 		go watchHangup(conn, cancel)
 		reply(conn, s.search(ctx, req, asker{requester: fmt.Sprintf("this Mac: %s (pid %d)", peer.Name, peer.PID)}))
 	case proto.OpHub:
-		reply(conn, s.hubOp(req))
+		if req.Hub != proto.HubMirror {
+			reply(conn, s.hubOp(req))
+			return
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go watchHangup(conn, cancel)
+		reply(conn, s.mirrorAdd(ctx, req, asker{requester: fmt.Sprintf("this Mac: %s (pid %d)", peer.Name, peer.PID)}))
 	case proto.OpStatus:
 		s.mu.Lock()
 		entries := s.cache.list(s.Now())
@@ -344,6 +368,7 @@ func (s *Server) resolve(ctx context.Context, req proto.Request, from asker) pro
 	}
 	if len(missing) > 0 {
 		asked = true
+		refs := uniqueRefs(missing)
 		ok, err := s.Approver.Approve(ctx, approve.Request{
 			Reason:    req.Reason,
 			Command:   req.Command,
@@ -353,7 +378,8 @@ func (s *Server) resolve(ctx context.Context, req proto.Request, from asker) pro
 			User:      from.user,
 			Account:   firstNonEmpty(req.AccountLabel, req.Account),
 			Secrets:   missing,
-			Approved:  len(uniqueRefs(req.Secrets)) - len(uniqueRefs(missing)),
+			Approved:  len(uniqueRefs(req.Secrets)) - len(refs),
+			Mirrored:  s.mirrorHas(origin, req.Account, missing),
 			Window:    window,
 			Cap:       most,
 		})
@@ -369,11 +395,18 @@ func (s *Server) resolve(ctx context.Context, req proto.Request, from asker) pro
 		if !ok {
 			return proto.Response{Denied: true}
 		}
-		refs := uniqueRefs(missing)
-		// Approved: finish the fetch even if the asker has gone, so the
-		// approval isn't wasted, and an account's resolver isn't killed
-		// halfway through.
-		fetched, err := s.Provider.ResolveAll(context.WithoutCancel(ctx), req.Account, refs)
+		// Approved. What the mirror keeps for this machine comes from it, and
+		// only the rest from 1Password.
+		fetched := s.fromMirror(origin, req.Account, refs)
+		var rest []string
+		for _, ref := range refs {
+			if _, ok := fetched[ref]; !ok {
+				rest = append(rest, ref)
+			}
+		}
+		// Finish the fetch even if the asker has gone, so the approval isn't
+		// wasted, and an account's resolver isn't killed halfway through.
+		got, err := s.fetch(context.WithoutCancel(ctx), req.Account, rest)
 		if err != nil {
 			// Its error goes back, and may name things, such as a
 			// fieldNotFound's field names: log that too.
@@ -384,6 +417,10 @@ func (s *Server) resolve(ctx context.Context, req proto.Request, from asker) pro
 			s.mu.Unlock()
 			s.notify(false)
 			return proto.Response{Error: err.Error()}
+		}
+		s.refreshMirror(req.Account, got)
+		for ref, v := range got {
+			fetched[ref] = v
 		}
 		s.mu.Lock()
 		now := s.Now()
@@ -406,6 +443,14 @@ func (s *Server) resolve(ctx context.Context, req proto.Request, from asker) pro
 	s.mu.Unlock()
 	s.notify(true)
 	return proto.Response{Values: values}
+}
+
+// fetch reads refs from the provider; none is no call.
+func (s *Server) fetch(ctx context.Context, account string, refs []string) (map[string]string, error) {
+	if len(refs) == 0 {
+		return map[string]string{}, nil
+	}
+	return s.Provider.ResolveAll(ctx, account, refs)
 }
 
 // lifetime is how long an approval lasts after its last use, and at most, for

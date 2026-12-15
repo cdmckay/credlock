@@ -200,3 +200,39 @@ func TestTheHelperReadsTheWindowsAnswer(t *testing.T) {
 		})
 	}
 }
+
+func TestTheMirrorWindowSaysWhatIsKeptAndForWhom(t *testing.T) {
+	r := sample
+	r.Mirror, r.Window, r.Approved = true, 30*24*time.Hour, 0
+	v := NewView(r, 2*time.Minute)
+	for got, want := range map[string]string{
+		v.Title:        "Keep a copy for paired machines",
+		v.Question:     "Keep a copy of 2 secrets on this Mac for every paired machine?",
+		v.Lifetime:     "Until you remove it, or 30 days without a refresh from 1Password",
+		v.SecretsTitle: "Secrets to copy (2)",
+		v.Footer:       "The copy is kept encrypted on this Mac, apart from 1Password. Any paired machine may ask for it, without 1Password, and each request still needs your Allow.",
+		v.Requester:    "credlock (pid 4242)",
+	} {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	if v.Origin != "" {
+		t.Errorf("a request from this Mac got an origin card: %q", v.Origin)
+	}
+}
+
+func TestAnotherMachinesWindowSaysWhatComesFromTheMirror(t *testing.T) {
+	r := sample
+	r.Origin, r.User = "papaya", "me"
+	for mirrored, want := range map[int]string{
+		0: "Values go only to this command's environment on papaya, and are never printed.",
+		1: "Values go only to this command's environment on papaya, and are never printed. This Mac keeps a copy of 1 of them, so 1Password is asked only for the rest.",
+		2: "Values go only to this command's environment on papaya, and are never printed. This Mac keeps a copy of them, so 1Password isn't asked.",
+	} {
+		r.Mirrored = mirrored
+		if got := NewView(r, time.Minute).Footer; got != want {
+			t.Errorf("%d mirrored: got %q, want %q", mirrored, got, want)
+		}
+	}
+}

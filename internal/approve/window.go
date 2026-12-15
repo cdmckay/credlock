@@ -122,6 +122,24 @@ func NewView(r Request, timeout time.Duration) View {
 			v.Footer = "Pairing sends no secrets."
 		}
 	}
+	if r.Origin != "" && r.Mirrored > 0 && r.Pairing == "" {
+		them := "them"
+		if n == 1 {
+			them = "it"
+		}
+		if r.Mirrored >= n {
+			v.Footer += fmt.Sprintf(" This Mac keeps a copy of %s, so 1Password isn't asked.", them)
+		} else {
+			v.Footer += fmt.Sprintf(" This Mac keeps a copy of %d of them, so 1Password is asked only for the rest.", r.Mirrored)
+		}
+	}
+	if r.Mirror {
+		v.Title = "Keep a copy for paired machines"
+		v.Question = fmt.Sprintf("Keep a copy of %d %s on this Mac for every paired machine?", n, noun)
+		v.Lifetime = fmt.Sprintf("Until you remove it, or %s without a refresh from 1Password", human(r.Window))
+		v.SecretsTitle = fmt.Sprintf("%s to copy (%d)", strings.ToUpper(noun[:1])+noun[1:], n)
+		v.Footer = "The copy is kept encrypted on this Mac, apart from 1Password. Any paired machine may ask for it, without 1Password, and each request still needs your Allow."
+	}
 	if r.Search != "" {
 		v.Kind = "search"
 		v.Title = "Search request"
